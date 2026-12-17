@@ -8,3 +8,40 @@ build/
 local.properties
 .env
 venv/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Klucze API i konfiguracja
+.env
+.env.*
+!.env.example
+local.properties
+secrets.properties
+
+# Android Studio
+.idea/
+*.iml
+.gradle/
+.kotlin/
+build/
+.cxx/
+
+# Pliki instalacyjne
+*.apk
+*.aab
+
+# Klucze podpisujące aplikację
+*.jks
+*.keystore
+
+# System operacyjny
+Thumbs.db
+.DS_Store
+
+# Filmy testowe
+*.mp4
