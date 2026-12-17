@@ -12,7 +12,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 
-// Używa oficjalnego odtwarzacza /embed/. Link YouTube nigdy nie trafia do ExoPlayera.
 @SuppressLint("SetJavaScriptEnabled")
 internal class YouTubePlayer(private val screen: PlayerScreen, videoId: String) {
     private val web = WebView(screen.frame.context)

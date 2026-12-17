@@ -19,7 +19,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-// Cały układ powstaje w Kotlinie.
 internal class PlayerScreen(private val context: Context) {
     private val ink = Color.rgb(14, 20, 27)
     private val panel = Color.rgb(30, 40, 52)
