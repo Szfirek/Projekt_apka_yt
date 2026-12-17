@@ -1,47 +1,26 @@
-from dataclasses import dataclass, asdict
-from typing import Optional, Any, Dict, Literal
+from dataclasses import dataclass
+from typing import Literal
 
 
-@dataclass
+@dataclass(frozen=True)
 class Video:
-
     original_url: str
+    source_type: Literal["direct_mp4", "youtube"]
+    video_id: str
+    title: str
+    playback_url: str | None = None
+    content_type: str | None = None
+    size_bytes: int | None = None
 
-    source_type: Literal[
-        "direct_mp4",
-        "youtube",
-        "unsupported"
-    ]
-
-    video_id: Optional[str] = None
-
-    title: Optional[str] = None
-
-    playback_url: Optional[str] = None
-
-    duration: Optional[int] = None
-
-    thumbnail: Optional[str] = None
-
-    content_type: Optional[str] = None
-
-    size_bytes: Optional[int] = None
-
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "Video":
-        return cls(
-            video_id=data.get("video_id"),
-            title=data.get("title"),
-            original_url=data["original_url"],
-            source_type=data["source_type"],
-            playback_url=data.get("playback_url"),
-            duration=data.get("duration"),
-            thumbnail=data.get("thumbnail"),
-            content_type=data.get("content_type"),
-            size_bytes=data.get("size_bytes"),
-        )
+    def to_catalog_item(self) -> dict[str, str]:
+        """Format odczytywany przez VideoCatalog.kt."""
+        if self.source_type == "youtube":
+            return {"type": "youtube", "title": self.title, "videoId": self.video_id}
+        if not self.playback_url:
+            raise ValueError("Brak adresu pliku MP4.")
+        return {
+            "type": "mp4",
+            "title": self.title,
+            "videoId": self.video_id,
+            "url": self.playback_url,
+        }
