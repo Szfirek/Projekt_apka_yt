@@ -1,14 +1,10 @@
 {
   "videos": [
-    {
-      "type": "mp4",
-      "title": "Big Buck Bunny",
-      "url": "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4"
-    },
+
     {
       "type": "youtube",
-      "title": "Film z YouTube",
-      "videoId": "M7lc1UVf-VE"
+      "title": "ekipka wk",
+      "videoId": "t-ttQuXhhZU"
     }
   ]
 }
