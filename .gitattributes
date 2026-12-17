@@ -1,0 +1,12 @@
+# Zachowaj możliwość uruchamiania skryptu Gradle również po klonowaniu na Windows.
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf
+# Dodatkowe zabezpieczenie obejmuje także pliki śledzone przez pomyłkę.
+.env export-ignore
+.env.* export-ignore
+.env.example -export-ignore
+local.properties export-ignore
+secrets.properties export-ignore
+*.keystore export-ignore
+*.jks export-ignore
+android/app/src/debug/assets/videos.json export-ignore
