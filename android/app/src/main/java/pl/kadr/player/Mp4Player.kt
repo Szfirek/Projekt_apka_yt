@@ -110,7 +110,7 @@ internal class Mp4Player(
 
     private fun renderTime(position: Long, duration: Long) {
         val end = if (duration > 0) formatTime(duration) else "--:--"
-        screen.time.text = "${formatTime(position)}  /  $end"
+        screen.showTime(formatTime(position), end)
     }
 
     private fun formatTime(ms: Long): String {

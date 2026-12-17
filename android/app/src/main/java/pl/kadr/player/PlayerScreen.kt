@@ -19,7 +19,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-// Cały układ powstaje w Kotlinie. Nie zależy od R ani od nazwy pakietu aplikacji.
+// Cały układ powstaje w Kotlinie.
 internal class PlayerScreen(private val context: Context) {
     private val ink = Color.rgb(14, 20, 27)
     private val panel = Color.rgb(30, 40, 52)
@@ -74,7 +74,7 @@ internal class PlayerScreen(private val context: Context) {
         max = 10_000
         contentDescription = "Pozycja filmu"
     }
-    val time = label("00:00  /  --:--", 14, muted).apply {
+    private val time = label("", 14, muted).apply {
         typeface = Typeface.MONOSPACE
         gravity = Gravity.CENTER
     }
@@ -133,9 +133,13 @@ internal class PlayerScreen(private val context: Context) {
         controls.visibility = if (video.source == Source.YOUTUBE) View.GONE else View.VISIBLE
         seek.progress = 0
         seek.isEnabled = false
-        time.text = "00:00  /  --:--"
+        showTime("00:00", "--:--")
         buttons(false, false)
         message("Ładowanie filmu…")
+    }
+
+    fun showTime(position: String, duration: String) {
+        time.text = context.getString(R.string.playback_time, position, duration)
     }
 
     fun buttons(canPlay: Boolean, canPause: Boolean) {
