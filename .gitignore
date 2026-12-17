@@ -6,3 +6,5 @@ __pycache__/
 .kotlin/
 build/
 local.properties
+.env
+venv/
