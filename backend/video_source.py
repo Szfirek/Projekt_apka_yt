@@ -141,11 +141,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _load_mp4(
-    url: str,
-    *,
-    mp4_hosts: frozenset[str] | None = None,
-) -> Video:
+def _load_mp4(url: str,*,mp4_hosts: frozenset[str] | None = None,) -> Video:
     address = _request_url(require_https(url))
 
     if mp4_hosts is None:
@@ -175,7 +171,7 @@ def _load_mp4(
 
         with response:
             if response.status not in (200, 206):
-                raise ValueError(f"Serwer nie zwrócił filmu (HTTP {response.status}).")
+                raise ProviderError(f"Serwer nie zwrócił filmu (HTTP {response.status}).")
 
             mime = (
                 response.headers.get_content_type()
@@ -230,30 +226,32 @@ def _load_mp4(
     )
 
 
-def resolve_video(
-    raw_url: str,
-    *,
-    mp4_hosts: frozenset[str] | None = None,
-) -> Video:
-    """Rozpoznaj link do YouTube lub MP4 i zwróć dane filmu."""
+def resolve_video(raw_url: str,*,mp4_hosts: frozenset[str] | None = None) -> Video:
     url = raw_url.strip()
+
     if "://" not in url and extract_youtube_id(url):
         url = "https://" + url
+
     source = detect_source(url)
+
     if source == "direct_mp4":
-        return _load_mp4(url, mp4_hosts=mp4_hosts)
+        return _load_mp4(
+            url,
+            mp4_hosts=mp4_hosts
+        )
+
     if source != "youtube":
         raise ValueError(
             "Podaj link do filmu YouTube lub bezpośredni adres HTTPS do MP4."
         )
 
     video_id = extract_youtube_id(url)
+
     if video_id is None:
-        raise ValueError("Podaj link do jednego filmu. Playlisty nie są obsługiwane.")
+        raise ValueError(
+            "Podaj link do jednego filmu. Playlisty nie są obsługiwane."
+        )
+
     metadata = fetch_youtube_metadata(video_id)
-    return Video(
-        original_url=url,
-        source_type="youtube",
-        video_id=video_id,
-        title=metadata["title"],
-    )
+
+    return Video(original_url=url,source_type="youtube",video_id=video_id,title=metadata["title"],)

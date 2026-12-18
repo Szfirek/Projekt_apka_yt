@@ -13,7 +13,6 @@ class Video:
     size_bytes: int | None = None
 
     def to_catalog_item(self) -> dict[str, str]:
-        """Format odczytywany przez VideoCatalog.kt."""
         if self.source_type == "youtube":
             return {"type": "youtube", "title": self.title, "videoId": self.video_id}
         if not self.playback_url:
