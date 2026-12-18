@@ -15,6 +15,19 @@ app = FastAPI(
 
 MP4_HOSTS: frozenset[str] = frozenset()
 
+"""=======================================
+   =======================================
+MP4_HOSTS = frozenset({
+    "cdn.twojadomena.pl",
+    "filmy.twojadomena.pl",      w taki sposob mozna dodac swoj zaufany serwer              
+})
+
+   =======================================
+   ======================================="""
+
+
+
+
 
 class ResolveRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
