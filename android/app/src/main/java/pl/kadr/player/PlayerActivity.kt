@@ -23,6 +23,7 @@ class PlayerActivity : Activity() {
     private var youtube: YouTubePlayer? = null
     private var positionMs = 0L
     private var active = false
+    private lateinit var linkForm: LinkForm
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,6 +31,7 @@ class PlayerActivity : Activity() {
         setContentView(screen.root)
         catalog = readCatalog()
         screen.showCatalog(catalog, ::select)
+        linkForm = LinkForm(screen, ::select)
         screen.pick.setOnClickListener { chooseFile() }
         screen.retry.setOnClickListener { render() }
         if (savedInstanceState != null) {
@@ -55,6 +57,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun select(video: Video) {
+        linkForm.cancel()
         selected = video
         positionMs = 0L
         if (active) render()
@@ -127,6 +130,7 @@ class PlayerActivity : Activity() {
 
     override fun onPause() {
         active = false
+        linkForm.cancel()
         positionMs = mp4?.positionMs ?: positionMs
         releasePlayers()
         super.onPause()
