@@ -66,6 +66,7 @@ internal class PlayerScreen(private val context: Context) {
     private val status = label("Otwórz własny plik lub wybierz film z listy.", 15, muted)
     val retry = button("Spróbuj ponownie")
     val pick = button("Wybierz MP4 z telefonu", primary = true)
+    val linkBox = column()
     val controls = column()
     val play = button("Odtwórz", primary = true)
     val pause = button("Pauza")
@@ -109,6 +110,7 @@ internal class PlayerScreen(private val context: Context) {
         body.line(status, 12)
         retry.visibility = View.GONE
         body.line(retry, 10)
+        body.line(linkBox)
         body.line(label("TWOJE PLIKI", 12, muted, true), 26)
         body.line(pick, 10)
     }
