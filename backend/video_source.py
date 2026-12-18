@@ -8,6 +8,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from models import Video
 from youtube import extract_youtube_id, fetch_youtube_metadata
+from errors import BlockedMp4, ProviderError, VideoUnavailable
 
 
 def validate_url(raw_url: str) -> str:
@@ -135,9 +136,33 @@ def resolve_mp4(url: str) -> Video:
     return _load_mp4(url)
 
 
-def _load_mp4(url: str) -> Video:
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _load_mp4(
+    url: str,
+    *,
+    mp4_hosts: frozenset[str] | None = None,
+) -> Video:
     address = _request_url(require_https(url))
-    opener = build_opener(WebRedirect())
+
+    if mp4_hosts is None:
+        opener = build_opener(WebRedirect())
+
+    else:
+        parts = urlsplit(address)
+
+        if (
+            parts.hostname not in mp4_hosts
+            or parts.port not in (None, 443)
+        ):
+            raise BlockedMp4(
+                "Ten serwer lub port MP4 nie jest dozwolony."
+            )
+
+        opener = build_opener(NoRedirect())
     try:
         try:
             request = Request(address, headers={"Range": "bytes=0-511"})
@@ -170,9 +195,23 @@ def _load_mp4(url: str) -> Video:
             _check_mp4(response.read(512))
     except HTTPError as exc:
         exc.close()
-        raise ValueError(f"Film niedostępny (HTTP {exc.code}).") from exc
+
+        if 300 <= exc.code < 400 and mp4_hosts is not None:
+            raise BlockedMp4(
+                "Podaj link MP4 bez przekierowań."
+            ) from exc
+
+        if exc.code in (403, 404, 410):
+            raise VideoUnavailable(
+                f"Film niedostępny (HTTP {exc.code})."
+            ) from exc
+
+        raise ProviderError(
+            f"Błąd serwera MP4 (HTTP {exc.code})."
+        ) from exc
+
     except (URLError, OSError, HTTPException) as exc:
-        raise ValueError(
+        raise ProviderError(
             "Nie udało się pobrać filmu. Sprawdź połączenie i adres."
         ) from exc
 
@@ -191,13 +230,18 @@ def _load_mp4(url: str) -> Video:
     )
 
 
-def resolve_video(raw_url: str) -> Video:
+def resolve_video(
+    raw_url: str,
+    *,
+    mp4_hosts: frozenset[str] | None = None,
+) -> Video:
+    """Rozpoznaj link do YouTube lub MP4 i zwróć dane filmu."""
     url = raw_url.strip()
     if "://" not in url and extract_youtube_id(url):
         url = "https://" + url
     source = detect_source(url)
     if source == "direct_mp4":
-        return _load_mp4(url)
+        return _load_mp4(url, mp4_hosts=mp4_hosts)
     if source != "youtube":
         raise ValueError(
             "Podaj link do filmu YouTube lub bezpośredni adres HTTPS do MP4."

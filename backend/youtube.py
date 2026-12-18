@@ -7,6 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 from dotenv import load_dotenv
+from fastapi import HTTPException
+
+from errors import MissingApiKey, ProviderError, VideoUnavailable
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 API_URL = "https://youtube.googleapis.com/youtube/v3/videos"
@@ -44,55 +47,110 @@ def extract_youtube_id(url: str) -> str | None:
 
 
 def fetch_youtube_metadata(video_id: str) -> dict:
-    """Pobierz opis filmu bez przekazywania klucza do katalogu i odtwarzacza."""
-    if not VIDEO_ID.fullmatch(video_id):
+    """Pobiera metadane filmu z YouTube Data API."""
+
+    if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
         raise ValueError("Niepoprawny identyfikator filmu YouTube.")
 
     load_dotenv(Path(__file__).with_name(".env"))
     key = os.getenv("YOUTUBE_API_KEY", "").strip()
+
     if not key:
-        raise ValueError("Ustaw YOUTUBE_API_KEY w backend/.env lub w środowisku.")
+        raise MissingApiKey(
+            "Ustaw YOUTUBE_API_KEY w backend/.env lub w środowisku."
+        )
+
 
     try:
         response = requests.get(
             API_URL,
-            params={"id": video_id, "part": "snippet,contentDetails,status"},
+            params={
+                "id": video_id,
+                "part": "snippet,contentDetails,status",
+            },
             headers={"X-Goog-Api-Key": key},
             timeout=15,
             allow_redirects=False,
         )
+
     except requests.RequestException:
-        raise ValueError("Nie udało się połączyć z YouTube Data API.") from None
+        raise ProviderError(
+            "Nie udało się połączyć z YouTube Data API."
+        ) from None
+
+    
+    if response.status_code == 404:
+        raise VideoUnavailable(
+            "Film jest niedostępny lub nie istnieje."
+        )
 
     if response.status_code != 200:
-        raise ValueError(f"YouTube Data API zwróciło błąd HTTP {response.status_code}.")
+        raise ProviderError(
+            f"YouTube Data API zwróciło błąd HTTP {response.status_code}."
+        )
+
+    
     try:
         items = response.json()["items"]
+
         if not isinstance(items, list):
-            raise TypeError
+            raise ProviderError(
+                "Niepoprawna odpowiedź YouTube Data API."
+            )
+
         if not items:
-            raise ValueError("Film jest niedostępny, prywatny lub nie istnieje.")
+            raise VideoUnavailable(
+                "Film jest niedostępny, prywatny lub nie istnieje."
+            )
+
         item = items[0]
         snippet = item["snippet"]
         title = snippet["title"]
-        if item["id"] != video_id or not isinstance(title, str) or not title.strip():
-            raise ValueError("Otrzymano nieprawidłowe dane filmu.")
+
+        
+        if (
+            item["id"] != video_id
+            or not isinstance(title, str)
+            or not title.strip()
+        ):
+            raise ProviderError(
+                "Otrzymano nieprawidłowe dane filmu."
+            )
+
+        
         if snippet["liveBroadcastContent"] != "none":
             raise ValueError(
                 "Transmisje na żywo i nadchodzące premiery są nieobsługiwane."
             )
+
+        
         if item["status"]["embeddable"] is not True:
-            raise ValueError("Właściciel filmu wyłączył osadzanie.")
+            raise VideoUnavailable(
+                "Właściciel filmu wyłączył osadzanie."
+            )
+
+        
         return {
             "video_id": video_id,
             "title": title.strip(),
             "channel": snippet.get("channelTitle"),
-            "thumbnail": snippet.get("thumbnails", {}).get("default", {}).get("url"),
-            "duration_iso8601": item.get("contentDetails", {}).get("duration"),
+            "thumbnail": snippet.get("thumbnails", {})
+                                .get("default", {})
+                                .get("url"),
+            "duration_iso8601": item.get("contentDetails", {})
+                                    .get("duration"),
             "embeddable": True,
         }
-    except (requests.exceptions.JSONDecodeError, KeyError, TypeError, AttributeError):
-        raise ValueError("Niepoprawna odpowiedź YouTube Data API.") from None
+
+    except (
+        requests.exceptions.JSONDecodeError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        raise ProviderError(
+            "Niepoprawna odpowiedź YouTube Data API."
+        ) from None
 
 
 if __name__ == "__main__":
