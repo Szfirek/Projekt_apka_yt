@@ -45,11 +45,7 @@ class PlayerActivity : Activity() {
         screen = PlayerScreen(this)
         setContentView(screen.root)
         catalog = readCatalog()
-        screen.showCatalog(catalog) { video ->
-            if (video.source == Source.YOUTUBE) {
-                submit("https://www.youtube.com/watch?v=${video.value}")
-            } else select(video)
-        }
+
         linkForm = LinkForm(screen, ::submit, ::configure)
         screen.refresh.setOnClickListener { app.history.refresh() }
         screen.pick.setOnClickListener { chooseFile() }
