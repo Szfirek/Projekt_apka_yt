@@ -27,7 +27,6 @@ def extract_youtube_id(url: str) -> str | None:
         domain in {"youtube.com", "www.youtube.com", "m.youtube.com"}
         and path == "/watch"
     ):
-        # Link do konkretnego filmu może zawierać dodatkowe parametry listy.
         ids = parse_qs(parts.query, keep_blank_values=True).get("v", [])
         if len(ids) != 1:
             return None

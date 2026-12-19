@@ -1,4 +1,3 @@
-"""Opcjonalna diagnostyka metadanych po ID, bez zapisywania katalogu."""
 
 import json
 

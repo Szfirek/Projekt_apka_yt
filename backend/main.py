@@ -19,7 +19,6 @@ def save_json(videos: list[Video], path: Path) -> str:
         raise ValueError("Lista filmów jest pusta.")
     catalog = {"videos": [video.to_catalog_item() for video in videos]}
     result = json.dumps(catalog, ensure_ascii=False, indent=2)
-    # Zamiana dopiero po zapisaniu całości chroni poprzedni katalog przed utratą.
     with TemporaryDirectory(dir=path.parent) as directory:
         temporary = Path(directory) / "videos.json"
         temporary.write_text(result + "\n", encoding="utf-8")
