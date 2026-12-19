@@ -1,47 +1,39 @@
-.venv/
-__pycache__/
-.pytest_cache/
-.idea/
-.gradle/
-.kotlin/
-build/
-local.properties
-.env
-venv/
-
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 venv/
 .pytest_cache/
+.coverage
+.ruff_cache/
 
-# Klucze API i konfiguracja
+# Lokalne ustawienia i klucze
 .env
 .env.*
 !.env.example
 local.properties
 secrets.properties
+*.jks
+*.keystore
 
-# Android Studio
+# Android Studio i Gradle
 .idea/
 *.iml
 .gradle/
 .kotlin/
 build/
 .cxx/
-
-# Pliki instalacyjne
 *.apk
 *.aab
 
-# Klucze podpisujące aplikację
-*.jks
-*.keystore
+# Wygenerowane katalogi filmów i archiwa
+/video.json
+/videos.json
+/backend/video.json
+/backend/videos.json
+/android/app/src/debug/assets/videos.json
+*.mp4
+/*.zip
 
-# System operacyjny
 Thumbs.db
 .DS_Store
-
-# Filmy testowe
-*.mp4

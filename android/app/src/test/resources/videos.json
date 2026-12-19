@@ -1,0 +1,15 @@
+{
+  "videos": [
+    {
+      "type": "youtube",
+      "title": "Próba",
+      "videoId": "t-ttQuXhhZU"
+    },
+    {
+      "type": "mp4",
+      "title": "Mój film",
+      "videoId": "eadde9e8debed78b4225da3fa04cc8878ae428e033995bfbd48b9b6db1cc2845",
+      "url": "https://example.org/M%C3%B3j%20film.mp4"
+    }
+  ]
+}
