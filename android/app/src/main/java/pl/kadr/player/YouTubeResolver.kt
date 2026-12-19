@@ -3,74 +3,31 @@ package pl.kadr.player
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.exceptions.*
 import org.schabi.newpipe.extractor.stream.StreamType
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 internal object YouTubeResolver {
 
-    fun resolve(videoId: String): VideoDetails {
-
-        val url =
-            "https://www.youtube.com/watch?v=$videoId"
-
-        val extractor =
-            ServiceList.YouTube.getStreamExtractor(url)
-
-        extractor.fetchPage()
-
-        if (extractor.streamType != StreamType.VIDEO_STREAM) {
-            throw ContentNotSupportedException(
-                "Nieobsługiwany rodzaj materiału."
-            )
+    fun resolve(videoId: String): PlaybackSource {
+        val url = "https://www.youtube.com/watch?v=$videoId"
+        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+        if (info.id != videoId || info.streamType != StreamType.VIDEO_STREAM) {
+            throw ContentNotSupportedException("Nieobsługiwany rodzaj materiału.")
         }
-
-        val title = extractor.name.trim()
-
-        if (title.isBlank()) {
-            throw ParsingException(
-                "Nie udało się pobrać tytułu."
-            )
-        }
-
-        val author = optional {
-            extractor.uploaderName
-        }.orEmpty().ifBlank {
-            "Nieznany autor"
-        }
-
-        val duration = optional {
-            extractor.length
-        }?.takeIf { it > 0 }
-
-        val thumbnail = optional {
-            extractor.thumbnails
-                .filter { it.url.startsWith("https://") }
-                .maxByOrNull { it.width }
-                ?.url
-        }
-
-        return VideoDetails(
-            id = videoId,
-            title = title,
-            author = author,
-            durationSeconds = duration,
-            thumbnailUrl = thumbnail
-        )
+        return StreamSelector.choose(
+            info.videoStreams, info.videoOnlyStreams, info.audioStreams,
+            info.hlsUrl, info.dashMpdUrl
+        ) ?: throw NoPlaybackSource()
     }
 
-    private fun <T> optional(
-        read: () -> T
-    ): T? {
-        return try {
-            read()
-        } catch (_: ParsingException) {
-            null
-        }
-    }
+    private class NoPlaybackSource : Exception()
 
     fun errorMessage(error: Throwable): String {
         return when (error) {
+            is NoPlaybackSource ->
+                "Brak zgodnego obrazu z dźwiękiem."
 
             is PrivateContentException ->
                 "Film jest prywatny."

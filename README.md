@@ -1,74 +1,99 @@
 # Kadr
 
-Aplikacja na Androida odtwarza lokalne pliki MP4, zdalne MP4 przez HTTPS oraz filmy z YouTube w osadzonym odtwarzaczu. Program w `backend/` sprawdza linki i przygotowuje katalog dla aplikacji. Każdy film uruchamiasz ręcznie. Udostępnianie z Androida, automatyczna kolejka i praca w tle pozostają poza tym etapem.
+Kadr odtwarza pojedyncze filmy YouTube, zdalne MP4 przez HTTPS i pliki MP4 z telefonu. Każdy film uruchamiasz ręcznie. Aplikacja nie wymaga instalacji NewPipe ani klucza YouTube Data API.
 
-## Uruchomienie na telefonie
+- **Python** sprawdza wklejony adres. FastAPI korzysta z istniejącego parsera i pobiera przez `yt-dlp` tytuł, autora, czas trwania oraz adres miniatury. Serwer przechowuje też historię i pozycje odtwarzania.
+- **Android** przekazuje ID filmu do NewPipeExtractor. ExoPlayer pobiera media bezpośrednio ze źródła, dzięki czemu wideo i dźwięk nie przechodzą przez backend. Kadr nie używa osadzonego odtwarzacza YouTube ani modułu reklamowego. Dostępność strumieni i brak reklam nie są gwarantowane.
 
-1. W Android Studio wybierz **File → Open** i wskaż **`android/`**, czyli katalog zawierający `settings.gradle.kts`. Po zmianie układu projektu otwórz go ponownie z tej ścieżki.
-2. Poczekaj na synchronizację Gradle. Projekt korzysta z Android SDK 37 i wymaga telefonu z API 36 lub nowszym. Android Studio może odtworzyć lokalny plik `android/local.properties` ze ścieżką SDK.
-3. Wybierz moduł `app`, wariant `debug` i swój telefon. Kliknij **Run**.
-4. Wybierz film z przykładowej listy albo **Wybierz MP4 z telefonu**. Sprawdź obraz, dźwięk, pauzę, wznowienie i przewijanie. W przypadku YouTube użyj kontrolek osadzonego odtwarzacza.
+**Nowy link wymaga działającego API.** To samo dotyczy otwierania filmu YouTube z katalogu. Po zatwierdzeniu filmu przerwa w pracy API nie zatrzymuje odtwarzania. Film zapisany w historii telefonu możesz otworzyć bez ponownej walidacji linku. Odtwarzanie z YouTube nadal wymaga internetu. Lokalny MP4 działa bez serwera i bez sieci.
 
-Do uruchomienia przykładu i otwierania plików z telefonu nie potrzebujesz klucza API.
+## Pierwsze uruchomienie na Windowsie
+
+Otwórz PowerShell w katalogu repozytorium. Do testu lokalnego potrzebujesz Pythona 3.11 lub nowszego, Docker Desktop z Compose, Android Studio i narzędzia `adb` z Android SDK Platform-Tools. Uruchom Docker Desktop.
+
+```powershell
+py backend\setup_env.py
+docker compose --env-file backend/.env -f backend/compose.yaml up -d --build --wait
+curl.exe http://127.0.0.1:8000/health
+```
+
+Skrypt uzupełnia `backend/.env` o losowy token Kadr i hasło PostgreSQL. Zachowuje już ustawione wartości. Oczekiwana odpowiedź serwera to `{"status":"ok"}`. Jeśli kontener nie startuje, sprawdź logi poleceniem `docker compose --env-file backend/.env -f backend/compose.yaml logs api`.
+
+1. W Android Studio wybierz **File → Open** i otwórz folder `android/`. Zainstaluj SDK 37 i poczekaj na synchronizację Gradle. Telefon wymaga API 36 lub nowszego.
+2. Podłącz telefon z włączonym debugowaniem USB, zaakceptuj połączenie i wykonaj w PowerShellu `adb reverse tcp:8000 tcp:8000`. Po ponownym podłączeniu telefonu może być konieczne powtórzenie tej komendy.
+3. Uruchom moduł `app` w wariancie `debug`. W aplikacji wejdź w **Ustawienia serwera** i zostaw adres `http://127.0.0.1:8000/`. Wklej samą wartość `KADR_API_TOKEN` z `backend/.env` w pole **Token Kadr** i zapisz. Hasło `POSTGRES_PASSWORD` zostaje na serwerze.
+4. Wklej np. `https://youtu.be/t-ttQuXhhZU` i wybierz **Sprawdź link**. Po załadowaniu filmu sprawdź tytuł, autora, długość, miniaturę oraz jakość. Naciśnij **Odtwórz**. Sprawdź obraz, dźwięk, pauzę i przewijanie.
+5. Otwórz ponownie pozycję z **Ostatnio oglądane**. Film powinien być ustawiony w miejscu ostatniej pauzy. Podczas odtwarzania możesz zatrzymać samo API poleceniem `docker compose --env-file backend/.env -f backend/compose.yaml stop api`. Sprawdź, czy film gra dalej i nowy link zgłasza błąd. Uruchom ponownie API poleceniem `docker compose --env-file backend/.env -f backend/compose.yaml start api` i wybierz **Odśwież historię**.
+
+## Serwer zewnętrzny i telefon bez kabla
+
+1. Na serwerze z Dockerem i Compose pobierz kod z gałęzi `branch-2`. W katalogu głównym uruchom `python3 backend/setup_env.py`, a następnie polecenie `docker compose` z pierwszego uruchomienia. Serwer ma własny plik `backend/.env`. Zachowaj go przy aktualizacjach i nie dodawaj go do Git.
+2. Sprawdź `curl http://127.0.0.1:8000/health` na serwerze. Compose wystawia API tylko pod adresem lokalnym. PostgreSQL działa wewnątrz sieci Compose i zapisuje dane w wolumenie `kadr-data`. Polecenie `down -v` usuwa dane.
+3. Skieruj własną domenę na serwer i skonfiguruj na hoście odwrotny serwer proxy z HTTPS. W przykładowym pliku Caddyfile podmień domenę na własną.
+
+   ```caddyfile
+   kadr.example.org {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ```
+
+4. Sprawdź z innej sieci `https://kadr.example.org/health`. W **Ustawieniach serwera** wpisz swój adres HTTPS, np. `https://kadr.example.org/`, oraz token z serwera. Wariant `release` przyjmuje wyłącznie HTTPS. Możesz teraz sprawdzić film w sieci komórkowej przy wyłączonym komputerze.
+
+Token daje dostęp do jednego wspólnego profilu. Urządzenia z tym samym serwerem i tokenem synchronizują historię. Telefon szyfruje token kluczem z Android Keystore. Zmiana adresu lub tokenu przełącza lokalną historię. Skopiowanie tokenu do aplikacji nie wymaga przebudowy APK.
+
+## Jak działa API
+
+| Żądanie | Wynik |
+| --- | --- |
+| `GET /health` | Stan usługi i połączenia z bazą, jeśli historia jest włączona |
+| `POST /resolve` z `{"url":"https://youtu.be/t-ttQuXhhZU"}` | Tablica `videos` z jednym filmem. YouTube zwraca `type`, `videoId`, `title` i dostępne pola `author`, `durationSeconds` oraz `thumbnailUrl` |
+| `GET /history` | Do 50 najnowszych wpisów w tablicy `items` |
+| `POST /history` | Zapis od 1 do 50 wpisów w `items` i zwrot aktualnej historii. Wpis zawiera `videoId`, `title`, `positionMs` i `watchedAtMs` w czasie Unix w milisekundach |
+
+Przy ustawionym tokenie wysyłaj nagłówek `Authorization: Bearer <KADR_API_TOKEN>` do `/resolve` i `/history`. Dokumentacja API działa pod `/docs`. Android zapisuje postęp filmu YouTube lokalnie podczas odtwarzania co 30 sekund oraz przy pauzie i wyjściu. Po zakończeniu filmu pozycja wraca do zera. Przy problemie z siecią aplikacja zachowuje zmiany i ponawia synchronizację po powrocie do aplikacji oraz co minutę, gdy jest otwarta. Nowszy zapis wygrywa, nawet gdy użytkownik cofnął film. Włącz automatyczny czas na urządzeniach.
+
+- YouTube obsługuje `watch?v=` i `youtu.be`, także z parametrami udostępniania. Adres `watch?v=…&list=…` wskazuje jeden film. Same playlisty, aktywne transmisje i zaplanowane premiery są odrzucane.
+- Android preferuje najlepszą dostępną jakość do 720p. Jeżeli dostępne są tylko wyższe rozdzielczości, wybiera najniższą z nich. Może połączyć osobny obraz i oryginalną ścieżkę audio. Przy braku odpowiednich bezpośrednich strumieni sprawdza HLS i DASH.
+- Zdalne MP4 w API wymagają wpisania zaufanych domen do `KADR_MP4_HOSTS` w `backend/.env`, np. `KADR_MP4_HOSTS=cdn.example.org,video.example.org`. Po zmianie powtórz uruchomienie Compose. Domyślnie lista jest pusta. Serwer dopuszcza HTTPS na porcie 443 bez przekierowań, sprawdza typ odpowiedzi i nagłówek MP4.
+- Prawidłowe metadane nie gwarantują dostępu do strumieni na urządzeniu. Przy ograniczeniach po stronie YouTube serwer może zwrócić błąd pobierania danych, a odtwarzacz może zgłosić odmowę dostępu do filmu.
+
+## Python bez Dockera
+
+Do pracy lokalnej możesz uruchomić API z SQLite. Zainstaluj też Deno 2 i upewnij się, że polecenie `deno` działa w terminalu. Obraz Dockera zawiera Deno.
+
+```powershell
+py -3.12 -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+backend\.venv\Scripts\python.exe backend\setup_env.py
+backend\.venv\Scripts\python.exe -m uvicorn api:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+Na Linuksie i macOS użyj `python3 -m venv backend/.venv` oraz `backend/.venv/bin/python`. Bez `POSTGRES_HOST` historia trafia do `backend/kadr.sqlite3`. Bez tokenu lokalne `/resolve` pozostaje otwarte, a serwer wyłącza historię. Prowadź takie testy wyłącznie na `127.0.0.1`. Compose wymaga obu sekretów.
 
 ## Przygotowanie własnej listy
 
-Polecenia poniżej wykonaj w PowerShellu w katalogu głównym repozytorium, w którym są foldery `backend` i `android`. Potrzebujesz Pythona 3.10 lub nowszego.
-
-```powershell
-py -m venv backend\.venv
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
-```
-
-Jeśli korzystasz już z `backend\.venv`, wystarczy drugie polecenie. W systemach Linux i macOS użyj `python3 -m venv backend/.venv` i wywołuj `backend/.venv/bin/python` zamiast pliku `python.exe`.
-
-### Klucz do pobierania opisów YouTube
-
-1. W [Google Cloud](https://console.cloud.google.com/apis/credentials) wybierz projekt z włączonym YouTube Data API v3. Utwórz klucz i ogranicz jego dostęp do tego API. Jeśli klucz był udostępniony innym osobom, wymień go i unieważnij stary.
-2. Jeśli `backend/.env` jeszcze nie istnieje, skopiuj do niego `backend/.env.example`. Wpisz wartość po `YOUTUBE_API_KEY=`. Możesz też ustawić zmienną środowiskową o tej nazwie. Ma pierwszeństwo przed plikiem.
-3. Klucz pozostaje na komputerze. Nie umieszczaj go w aplikacji, w katalogu filmów, w historii Git ani w archiwach. Testy Pythona używają fikcyjnych danych.
-
-### Od linku do aplikacji
+Po instalacji zależności Pythona możesz przygotować katalog w terminalu.
 
 ```powershell
 backend\.venv\Scripts\python.exe backend\main.py --android "https://youtu.be/t-ttQuXhhZU"
 ```
 
-Zamiast linku YouTube możesz podać bezpośredni adres HTTPS do własnego pliku `.mp4`. Możesz też przekazać kilka linków oddzielonych spacjami, każdy w cudzysłowie. Bez linku program poprosi o jeden adres.
+Podaj jeden lub więcej linków do filmów YouTube i plików MP4 przez HTTPS. Bez linku program poprosi o jeden adres. Narzędzie lokalne sprawdza MP4 niezależnie od listy domen API.
 
-- **Z opcją `--android`** program zapisuje listę w `android/app/src/debug/assets/videos.json`. Uruchom ponownie **Run** w Android Studio, żeby wgrać nową wersję na telefon. Wgrana aplikacja nie odczytuje późniejszych zmian pliku z komputera.
-- **Bez tej opcji** powstaje `videos.json` w bieżącym katalogu. Opcja `-o` pozwala wybrać inną ścieżkę w istniejącym folderze.
-- **Każde udane uruchomienie zastępuje całą listę.** Przy błędzie jednego z linków program zgłasza numer filmu i zachowuje poprzedni plik.
-- **Powrót do przykładu** wymaga usunięcia lokalnego `android/app/src/debug/assets/videos.json` i ponownego zbudowania aplikacji. Wariant release korzysta z `android/app/src/main/assets/videos.json`.
-
-Lista debug jest ignorowana przez Git, ale trafia do APK debug. Nie udostępniaj APK ani wyniku z terminala, jeżeli linki zawierają prywatne tokeny.
-
-## Co sprawdza Python
-
-| Źródło | Weryfikacja | Dane dla Androida |
-| --- | --- | --- |
-| YouTube | ID z `watch?v=` lub `youtu.be`, tytuł, dostępność, możliwość osadzania, status transmisji | `type` równe `youtube`, `title`, `videoId` dla osadzonego odtwarzacza |
-| MP4 | HTTPS, odpowiedź serwera, typ treści i nagłówek `ftyp` w początkowym fragmencie pliku | `type` równe `mp4`, `title` z nazwy pliku, `videoId` jako SHA-256 adresu, `url` dla ExoPlayera |
-
-Główne pole JSON to tablica `videos`. [Wspólny przykład](android/app/src/test/resources/videos.json) służy do sprawdzania formatu w Pythonie i Kotlinie. Użyty w nim adres MP4 jest fikcyjny.
-
-Link do samej playlisty jest odrzucany. Link `watch?v=…&list=…` wskazuje jeden film, więc program używa wyłącznie `v`. Aktywne transmisje i zaplanowane premiery są odrzucane. Ostateczną dostępność i możliwość odtworzenia sprawdź na telefonie. Metadane YouTube i nagłówek MP4 nie potwierdzają działania obrazu i dźwięku.
-
-Do diagnostyki służą `backend/youtube.py` (ID z linku, bez sieci) oraz `backend/sprawdz_api.py` (metadane dla ID). Oba korzystają z tych samych funkcji co `main.py`.
+- Opcja `--android` zapisuje `android/app/src/debug/assets/videos.json`. Ponownie wybierz **Run** w Android Studio, żeby wgrać listę. Aby wrócić do przykładu, usuń lokalny plik i zbuduj aplikację ponownie. Wariant `release` korzysta z `android/app/src/main/assets/videos.json`.
+- Bez tej opcji powstaje `videos.json` w bieżącym katalogu. Opcja `-o` pozwala wybrać inną ścieżkę. Program zastępuje listę dopiero po sprawdzeniu wszystkich linków.
+- Katalog debug trafia do APK. Nie udostępniaj APK ani wyniku z terminala, jeśli zawierają prywatne adresy.
+- Do diagnostyki służą `backend/youtube.py` do rozpoznawania ID bez sieci oraz `backend/sprawdz_api.py` do pobierania metadanych po ID.
 
 ## Testy i archiwum
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest -q
-android\gradlew.bat -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+android\gradlew.bat -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
-Na Linuksie lub macOS drugie polecenie zaczyna się od `./android/gradlew -p android`. Testy korzystają ze wspólnego przykładu i nie wymagają uruchomienia telefonu. Do pierwszej kompilacji Gradle pobiera zależności.
+Na Linuksie lub macOS drugie polecenie zaczyna się od `./android/gradlew -p android`. Testy Pythona i Kotlina korzystają ze [wspólnego przykładu](android/app/src/test/resources/videos.json). Testy jednostkowe nie wymagają telefonu ani połączenia z YouTube. Do pierwszej kompilacji Gradle pobiera zależności.
 
-Aby utworzyć ZIP z ostatniego commitu, uruchom w katalogu głównym repozytorium
+Archiwum ostatniego commitu utworzysz poleceniem `git archive --format=zip -o projekt.zip HEAD`. Przed udostępnieniem sprawdź jego zawartość. Pakowanie całego katalogu roboczego może dołączyć sekrety z `backend/.env`.
 
-```powershell
-git archive --format=zip -o projekt.zip HEAD
-```
-
-Przed udostępnieniem sprawdź zawartość ZIP-a. Archiwum z `HEAD` pomija niezapisane zmiany. Zwykła kompresja całego folderu w Eksploratorze plików może dołączyć środowisko Pythona, prywatne ustawienia i klucze.
+Udostępnianie z Androida, automatyczna kolejka, praca w tle i sterowanie prędkością pozostają poza tym etapem.

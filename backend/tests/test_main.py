@@ -1,8 +1,9 @@
 import json
 from pathlib import Path
 
-import main
 import pytest
+
+import main
 
 LINK = "https://www.youtube.com/watch?v=t-ttQuXhhZU"
 MP4 = "https://example.org/M%C3%B3j%20film.mp4"
@@ -24,7 +25,6 @@ def test_android_output_uses_debug_overlay(tmp_path, monkeypatch, mp4):
     assert main.ANDROID_CATALOG == ROOT / "android/app/src/debug/assets/videos.json"
     target = tmp_path / "debug/assets/videos.json"
     monkeypatch.setattr(main, "ANDROID_CATALOG", target)
-    monkeypatch.delenv("YOUTUBE_API_KEY")
     assert main.main(["--android", MP4]) == 0
     assert json.loads(target.read_text(encoding="utf-8"))["videos"][0]["url"] == MP4
 

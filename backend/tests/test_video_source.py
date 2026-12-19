@@ -1,6 +1,7 @@
 from urllib.error import HTTPError, URLError
 
 import pytest
+
 from video_source import WebRedirect, detect_source, resolve_video, validate_url
 
 MP4 = "https://example.org/M%C3%B3j%20film.mp4"

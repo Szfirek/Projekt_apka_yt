@@ -4,7 +4,12 @@ import org.json.JSONObject
 import java.net.URI
 
 internal enum class Source { MP4, YOUTUBE, LOCAL }
-internal data class Video(val title: String, val source: Source, val value: String)
+internal data class Video(
+    val title: String,
+    val source: Source,
+    val value: String,
+    val details: VideoDetails? = null
+)
 internal data class Catalog(val videos: List<Video>, val errors: List<String>)
 
 internal object VideoCatalog {
@@ -46,7 +51,15 @@ internal object VideoCatalog {
             "youtube" -> {
                 val id = field("videoId")
                 require(youtubeId.matches(id)) { "Błędny identyfikator YouTube." }
-                Video(title, Source.YOUTUBE, id)
+                val author = item.optString("author", "").trim()
+                val duration = item.optLong("durationSeconds").takeIf { it > 0 }
+                val thumbnail = item.optString("thumbnailUrl").takeIf { url ->
+                    val uri = runCatching { URI(url) }.getOrNull()
+                    uri?.scheme == "https" && uri.host?.endsWith(".ytimg.com") == true
+                }
+                val details = if (author.isBlank() && duration == null && thumbnail == null) null
+                    else VideoDetails(id, title, author, duration, thumbnail)
+                Video(title, Source.YOUTUBE, id, details)
             }
             else -> throw IllegalArgumentException("Nieobsługiwane źródło filmu.")
         }

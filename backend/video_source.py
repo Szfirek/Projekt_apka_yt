@@ -6,9 +6,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from errors import BlockedMp4, ProviderError, VideoUnavailable
 from models import Video
 from youtube import extract_youtube_id, fetch_youtube_metadata
-from errors import BlockedMp4, ProviderError, VideoUnavailable
 
 
 def validate_url(raw_url: str) -> str:
@@ -141,7 +141,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _load_mp4(url: str,*,mp4_hosts: frozenset[str] | None = None,) -> Video:
+def _load_mp4(
+    url: str,
+    *,
+    mp4_hosts: frozenset[str] | None = None,
+) -> Video:
     address = _request_url(require_https(url))
 
     if mp4_hosts is None:
@@ -150,13 +154,8 @@ def _load_mp4(url: str,*,mp4_hosts: frozenset[str] | None = None,) -> Video:
     else:
         parts = urlsplit(address)
 
-        if (
-            parts.hostname not in mp4_hosts
-            or parts.port not in (None, 443)
-        ):
-            raise BlockedMp4(
-                "Ten serwer lub port MP4 nie jest dozwolony."
-            )
+        if parts.hostname not in mp4_hosts or parts.port not in (None, 443):
+            raise BlockedMp4("Ten serwer lub port MP4 nie jest dozwolony.")
 
         opener = build_opener(NoRedirect())
     try:
@@ -171,7 +170,9 @@ def _load_mp4(url: str,*,mp4_hosts: frozenset[str] | None = None,) -> Video:
 
         with response:
             if response.status not in (200, 206):
-                raise ProviderError(f"Serwer nie zwrócił filmu (HTTP {response.status}).")
+                raise ProviderError(
+                    f"Serwer nie zwrócił filmu (HTTP {response.status})."
+                )
 
             mime = (
                 response.headers.get_content_type()
@@ -193,18 +194,12 @@ def _load_mp4(url: str,*,mp4_hosts: frozenset[str] | None = None,) -> Video:
         exc.close()
 
         if 300 <= exc.code < 400 and mp4_hosts is not None:
-            raise BlockedMp4(
-                "Podaj link MP4 bez przekierowań."
-            ) from exc
+            raise BlockedMp4("Podaj link MP4 bez przekierowań.") from exc
 
         if exc.code in (403, 404, 410):
-            raise VideoUnavailable(
-                f"Film niedostępny (HTTP {exc.code})."
-            ) from exc
+            raise VideoUnavailable(f"Film niedostępny (HTTP {exc.code}).") from exc
 
-        raise ProviderError(
-            f"Błąd serwera MP4 (HTTP {exc.code})."
-        ) from exc
+        raise ProviderError(f"Błąd serwera MP4 (HTTP {exc.code}).") from exc
 
     except (URLError, OSError, HTTPException) as exc:
         raise ProviderError(
@@ -226,7 +221,7 @@ def _load_mp4(url: str,*,mp4_hosts: frozenset[str] | None = None,) -> Video:
     )
 
 
-def resolve_video(raw_url: str,*,mp4_hosts: frozenset[str] | None = None) -> Video:
+def resolve_video(raw_url: str, *, mp4_hosts: frozenset[str] | None = None) -> Video:
     url = raw_url.strip()
 
     if "://" not in url and extract_youtube_id(url):
@@ -235,10 +230,7 @@ def resolve_video(raw_url: str,*,mp4_hosts: frozenset[str] | None = None) -> Vid
     source = detect_source(url)
 
     if source == "direct_mp4":
-        return _load_mp4(
-            url,
-            mp4_hosts=mp4_hosts
-        )
+        return _load_mp4(url, mp4_hosts=mp4_hosts)
 
     if source != "youtube":
         raise ValueError(
@@ -248,10 +240,16 @@ def resolve_video(raw_url: str,*,mp4_hosts: frozenset[str] | None = None) -> Vid
     video_id = extract_youtube_id(url)
 
     if video_id is None:
-        raise ValueError(
-            "Podaj link do jednego filmu. Playlisty nie są obsługiwane."
-        )
+        raise ValueError("Podaj link do jednego filmu. Playlisty nie są obsługiwane.")
 
     metadata = fetch_youtube_metadata(video_id)
 
-    return Video(original_url=url,source_type="youtube",video_id=video_id,title=metadata["title"],)
+    return Video(
+        original_url=url,
+        source_type="youtube",
+        video_id=video_id,
+        title=metadata["title"],
+        author=metadata.get("channel"),
+        duration_seconds=metadata.get("duration_seconds"),
+        thumbnail_url=metadata.get("thumbnail"),
+    )

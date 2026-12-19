@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kadr
+      POSTGRES_USER: kadr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Ustaw POSTGRES_PASSWORD w backend/.env}
+    volumes:
+      - kadr-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kadr", "-d", "kadr"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Ustaw POSTGRES_PASSWORD w backend/.env}
+      KADR_API_TOKEN: ${KADR_API_TOKEN:?Ustaw KADR_API_TOKEN w backend/.env}
+      KADR_MP4_HOSTS: ${KADR_MP4_HOSTS:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  kadr-data:

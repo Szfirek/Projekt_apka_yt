@@ -11,6 +11,16 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import org.json.JSONException
 import java.io.IOException
 
@@ -20,7 +30,12 @@ class PlayerActivity : Activity() {
     private lateinit var catalog: Catalog
     private var selected: Video? = null
     private var mp4: Mp4Player? = null
-    private var youtube: YouTubePlayer? = null
+    private val app get() = application as KadrApplication
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var lookup: Job? = null
+    private var extraction: Job? = null
+    private var observeHistory: Job? = null
+    private var pendingLink: String? = null
     private var positionMs = 0L
     private var active = false
     private lateinit var linkForm: LinkForm
@@ -30,18 +45,98 @@ class PlayerActivity : Activity() {
         screen = PlayerScreen(this)
         setContentView(screen.root)
         catalog = readCatalog()
-        screen.showCatalog(catalog, ::select)
-        linkForm = LinkForm(screen, ::select)
+        screen.showCatalog(catalog) { video ->
+            if (video.source == Source.YOUTUBE) {
+                submit("https://www.youtube.com/watch?v=${video.value}")
+            } else select(video)
+        }
+        linkForm = LinkForm(screen, ::submit, ::configure)
+        screen.refresh.setOnClickListener { app.history.refresh() }
         screen.pick.setOnClickListener { chooseFile() }
-        screen.retry.setOnClickListener { render() }
+        screen.retry.setOnClickListener {
+            positionMs = mp4?.positionMs ?: positionMs
+            render()
+        }
         if (savedInstanceState != null) {
-            val local = savedInstanceState.getString("localUri")
-            selected = if (local != null && Uri.parse(local).scheme == "content") {
-                Video(savedInstanceState.getString("title") ?: "Mój film", Source.LOCAL, local)
-            } else {
-                catalog.videos.getOrNull(savedInstanceState.getInt("index", -1))
+            pendingLink = savedInstanceState.getString("pending")
+            val title = savedInstanceState.getString("title") ?: "Film"
+            val value = savedInstanceState.getString("value") ?: ""
+            selected = when (savedInstanceState.getString("source")) {
+                Source.LOCAL.name -> if (Uri.parse(value).scheme == "content")
+                    Video(title, Source.LOCAL, value) else null
+                Source.YOUTUBE.name -> Video(title, Source.YOUTUBE, value,
+                    VideoDetails(value, title, savedInstanceState.getString("author").orEmpty(),
+                        savedInstanceState.getLong("duration").takeIf { it > 0 },
+                        savedInstanceState.getString("thumbnail")))
+                Source.MP4.name -> Video(title, Source.MP4, value)
+                else -> null
             }
             positionMs = savedInstanceState.getLong("position").coerceAtLeast(0L)
+        }
+    }
+
+    private fun configure(settings: ServerSettings) {
+        cancelLookup()
+        if (selected?.source == Source.YOUTUBE) {
+            releasePlayers()
+            selected = null
+            positionMs = 0L
+            screen.reset()
+        }
+        app.configure(settings)
+        bindHistory()
+        Toast.makeText(this, "Zapisano ustawienia serwera.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun bindHistory() {
+        observeHistory?.cancel()
+        val history = app.history
+        observeHistory = scope.launch {
+            launch {
+                while (isActive) {
+                    history.refresh()
+                    delay(60000)
+                }
+            }
+            history.state.collect { state ->
+                screen.showHistory(state) { entry ->
+                    select(Video(entry.title, Source.YOUTUBE, entry.videoId), entry.positionMs)
+                }
+            }
+        }
+    }
+
+    private fun cancelLookup() {
+        lookup?.cancel()
+        pendingLink = null
+        linkForm.loading(false)
+    }
+
+    private fun submit(link: String) {
+        lookup?.cancel()
+        pendingLink = link
+        linkForm.loading(true)
+        lookup = scope.launch {
+            try {
+                val video = app.backend.resolve(link)
+                val entry = app.history.state.value.entries.find { it.videoId == video.value }
+                lookup = null
+                select(video, entry?.positionMs ?: 0L)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                linkForm.error(when (error) {
+                    is ApiError -> error.message.orEmpty()
+                    is IllegalArgumentException -> error.message ?: "Sprawdź adres serwera."
+                    is IOException -> "Nie mogę połączyć się z serwerem Kadr. Sprawdź internet i adres."
+                    else -> "Nie udało się odczytać odpowiedzi serwera."
+                })
+            } finally {
+                if (isActive) {
+                    linkForm.loading(false)
+                    pendingLink = null
+                }
+            }
         }
     }
 
@@ -56,15 +151,15 @@ class PlayerActivity : Activity() {
         Catalog(emptyList(), listOf(e.message ?: "Błąd listy filmów."))
     }
 
-    private fun select(video: Video) {
-        linkForm.cancel()
+    private fun select(video: Video, startMs: Long = 0L) {
+        cancelLookup()
         selected = video
-        positionMs = 0L
+        positionMs = startMs
         if (active) render()
         screen.root.post { screen.root.smoothScrollTo(0, 0) }
     }
 
-    private fun render() {
+    private fun render(canRefresh: Boolean = true, resumePlayback: Boolean = false) {
         val video = selected ?: return
         releasePlayers()
         screen.begin(video)
@@ -77,10 +172,27 @@ class PlayerActivity : Activity() {
         when (video.source) {
             Source.MP4, Source.LOCAL -> mp4 = Mp4Player(screen, video, positionMs)
             Source.YOUTUBE -> {
-                try {
-                    youtube = YouTubePlayer(screen, video.value)
-                } catch (_: RuntimeException) {
-                    screen.message("Sprawdź, czy Android System WebView jest włączony i aktualny.", true)
+                screen.message("Pobieram strumienie…")
+                extraction = scope.launch {
+                    try {
+                        val source = runInterruptible(app.extractorDispatcher) {
+                            YouTubeResolver.resolve(video.value)
+                        }
+                        screen.showQuality(source)
+                        val history = app.history
+                        mp4 = Mp4Player(
+                            screen, video, positionMs, source, resumePlayback,
+                            saveProgress = { history.record(video, it) },
+                            refreshSource = if (canRefresh) ({ resume ->
+                                positionMs = mp4?.positionMs ?: positionMs
+                                render(canRefresh = false, resumePlayback = resume)
+                            }) else null
+                        )
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        screen.message(YouTubeResolver.errorMessage(error), true)
+                    }
                 }
             }
         }
@@ -125,33 +237,43 @@ class PlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = true
+        bindHistory()
         render()
+        pendingLink?.let(::submit)
     }
 
     override fun onPause() {
         active = false
-        linkForm.cancel()
+        lookup?.cancel()
+        observeHistory?.cancel()
         positionMs = mp4?.positionMs ?: positionMs
         releasePlayers()
         super.onPause()
     }
 
     private fun releasePlayers() {
+        extraction?.cancel()
         mp4?.release()
         mp4 = null
-        youtube?.release()
-        youtube = null
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putLong("position", mp4?.positionMs ?: positionMs)
+        outState.putString("pending", pendingLink)
         selected?.let { video ->
-            if (video.source == Source.LOCAL) {
-                outState.putString("localUri", video.value)
-                outState.putString("title", video.title)
-            } else {
-                outState.putInt("index", catalog.videos.indexOf(video))
+            outState.putString("source", video.source.name)
+            outState.putString("value", video.value)
+            outState.putString("title", video.title)
+            video.details?.let {
+                outState.putString("author", it.author)
+                outState.putString("thumbnail", it.thumbnailUrl)
+                outState.putLong("duration", it.durationSeconds ?: 0L)
             }
         }
     }

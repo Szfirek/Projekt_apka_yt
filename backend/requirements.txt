@@ -1,4 +1,6 @@
-requests>=2.32.4,<3
 python-dotenv>=1.1,<2
-fastapi
-uvicorn
+fastapi>=0.121,<1
+uvicorn>=0.38,<1
+yt-dlp[default]==2026.12.12
+SQLAlchemy>=2.0,<2.2
+psycopg[binary]>=3.2,<4

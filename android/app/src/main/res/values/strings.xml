@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Kadr</string>
+    <string name="choose_video">Wybierz film</string>
     <string name="playback_time">"%1$s  /  %2$s"</string>
 </resources>

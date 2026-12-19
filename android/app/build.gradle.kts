@@ -16,6 +16,10 @@ android {
         versionName = "1.0"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
         release {
             optimization {
@@ -25,18 +29,25 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
 dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.androidx.media3.hls)
+    implementation(libs.androidx.media3.dash)
+    implementation(libs.coroutines.android)
+    implementation(libs.coil.core)
+    implementation(libs.coil.network)
+    implementation(libs.newpipe) {
+        exclude(group = "org.mozilla", module = "rhino-engine")
+    }
+    implementation(libs.okhttp)
+    implementation(libs.retrofit.core)
+    implementation(libs.retrofit.scalars)
     testImplementation(libs.junit)
     testImplementation(libs.json)
-    debugImplementation("com.squareup.retrofit2:retrofit:3.0.0")
-    debugImplementation("com.squareup.retrofit2:converter-scalars:3.0.0")
 }

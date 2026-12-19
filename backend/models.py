@@ -11,10 +11,20 @@ class Video:
     playback_url: str | None = None
     content_type: str | None = None
     size_bytes: int | None = None
+    author: str | None = None
+    duration_seconds: int | None = None
+    thumbnail_url: str | None = None
 
-    def to_catalog_item(self) -> dict[str, str]:
+    def to_catalog_item(self) -> dict[str, str | int]:
         if self.source_type == "youtube":
-            return {"type": "youtube", "title": self.title, "videoId": self.video_id}
+            item = {"type": "youtube", "title": self.title, "videoId": self.video_id}
+            if self.author:
+                item["author"] = self.author
+            if self.duration_seconds:
+                item["durationSeconds"] = self.duration_seconds
+            if self.thumbnail_url:
+                item["thumbnailUrl"] = self.thumbnail_url
+            return item
         if not self.playback_url:
             raise ValueError("Brak adresu pliku MP4.")
         return {

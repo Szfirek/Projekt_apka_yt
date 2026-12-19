@@ -1,93 +1,40 @@
-from typing import Literal
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
-from video_source import resolve_video
-from errors import (BlockedMp4,MissingApiKey,ProviderError,VideoUnavailable,)
-
-
-app = FastAPI(
-    title="Kadr API",
-    description="API do rozpoznawania źródeł i pobierania danych filmów.",
-    version="0.1.0"
-)
-
-MP4_HOSTS: frozenset[str] = frozenset()
-
-"""=======================================
-   =======================================
-MP4_HOSTS = frozenset({
-    "cdn.twojadomena.pl",
-    "filmy.twojadomena.pl",      w taki sposob mozna dodac swoj zaufany serwer              
-})
-
-   =======================================
-   ======================================="""
+from config import Settings
+from history import HistoryStore
+from routes import router
 
 
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.load()
+    store = HistoryStore(settings.database) if settings.token else None
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            if store:
+                store.start()
+            yield
+        finally:
+            if store:
+                store.close()
 
+    app = FastAPI(title="Kadr API", version="0.2.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.state.history = store
+    app.include_router(router)
 
-class ResolveRequest(BaseModel):
-    url: str = Field(min_length=1, max_length=2048)
-
-
-
-class YouTubeVideo(BaseModel):
-    type: Literal["youtube"]
-    title: str
-    videoId: str
-
-    
-class Mp4Video(BaseModel):
-    type: Literal["mp4"]
-    title: str
-    videoId: str
-    url: str
-
-class ResolveResponse(BaseModel):
-    videos: list[YouTubeVideo | Mp4Video]
-
-@app.post("/resolve", response_model=ResolveResponse)
-def resolve(data: ResolveRequest):
-
-    try:
-        video = resolve_video(
-            data.url,
-            mp4_hosts=MP4_HOSTS
+    @app.exception_handler(SQLAlchemyError)
+    async def database_unavailable(request: Request, exc: SQLAlchemyError):
+        return JSONResponse(
+            status_code=503, content={"detail": "Baza jest niedostępna."}
         )
 
-    except BlockedMp4 as exc:
-        raise HTTPException(
-            status_code=403,
-            detail=str(exc)
-        ) from exc
+    return app
 
-    except VideoUnavailable as exc:
-        raise HTTPException(
-            status_code=404,
-            detail=str(exc)
-        ) from exc
 
-    except MissingApiKey:
-        raise HTTPException(
-            status_code=503,
-            detail="Obsługa YouTube nie jest skonfigurowana."
-        ) from None
-
-    except ProviderError:
-        raise HTTPException(
-            status_code=502,
-            detail="Nie udało się pobrać danych z serwera filmu."
-        ) from None
-
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Niepoprawny link lub nieobsługiwany format filmu."
-        ) from None
-
-    return {
-        "videos": [video.to_catalog_item()]
-    }
+app = create_app()

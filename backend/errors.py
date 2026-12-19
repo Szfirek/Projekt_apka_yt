@@ -10,5 +10,5 @@ class ProviderError(ValueError):
     pass
 
 
-class MissingApiKey(ValueError):
+class UnsupportedVideo(ValueError):
     pass
