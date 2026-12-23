@@ -9,28 +9,36 @@ import android.widget.LinearLayout
 
 internal class LinkForm(
     private val screen: PlayerScreen,
-    onLink: (String) -> Unit,
+    onLink: (String, Boolean) -> Unit,
     onSettings: (ServerSettings) -> Unit
 ) {
     private val context = screen.root.context
     private val input = addressField(context, "Wklej link do filmu")
+    private val enqueue = screen.button("Dodaj do kolejki")
     private val send = screen.button("Sprawdź link", primary = true)
 
     init {
         screen.linkBox.addView(input)
         screen.linkBox.addView(send)
+        screen.linkBox.addView(enqueue)
         screen.linkBox.addView(screen.button("Ustawienia serwera").apply {
             setOnClickListener { settingsDialog(onSettings) }
         })
-        send.setOnClickListener {
+        fun submitLink(toQueue: Boolean) {
             val link = input.text.toString().trim()
             if (link.isEmpty()) input.error = "Wklej link do filmu"
-            else onLink(link)
+            else onLink(link, toQueue)
         }
+        send.setOnClickListener { submitLink(false) }
+        enqueue.setOnClickListener { submitLink(true) }
         input.imeOptions = EditorInfo.IME_ACTION_GO
         input.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_GO) send.performClick() else false
         }
+    }
+
+    fun added(link: String) {
+        if (input.text.toString().trim() == link) input.text.clear()
     }
 
     fun error(text: String) {
@@ -41,6 +49,7 @@ internal class LinkForm(
     fun loading(busy: Boolean) {
         if (busy) input.error = null
         send.isEnabled = !busy
+        enqueue.isEnabled = !busy
         send.text = if (busy) "Sprawdzam…" else "Sprawdź link"
     }
 

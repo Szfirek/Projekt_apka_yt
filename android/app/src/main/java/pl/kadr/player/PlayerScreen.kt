@@ -91,6 +91,12 @@ internal class PlayerScreen(private val context: Activity) {
     val retry = button("Spróbuj ponownie")
     val pick = button("Wybierz MP4 z telefonu", primary = true)
     val linkBox = column()
+    val queueBox = column()
+
+    fun queueLabel(value: String) = label(value, 16, light).apply {
+        setPadding(0, dp(12), 0, dp(6))
+    }
+
     val controls = column()
     val play = button("Odtwórz", primary = true)
     val pause = button("Pauza")
@@ -139,6 +145,8 @@ internal class PlayerScreen(private val context: Activity) {
         retry.visibility = View.GONE
         body.line(retry, 10)
         body.line(linkBox, 12)
+        body.line(label("KOLEJKA", 12, muted, true), 24)
+        body.line(queueBox, 8)
         body.line(label("OSTATNIO OGLĄDANE", 12, muted, true), 24)
         body.line(historyMessage, 6)
         body.line(recent)

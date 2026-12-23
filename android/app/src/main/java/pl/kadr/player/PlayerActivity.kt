@@ -41,12 +41,15 @@ class PlayerActivity : Activity() {
     private var positionMs = 0L
     private var active = false
     private lateinit var linkForm: LinkForm
+    private lateinit var queue: LocalQueue
+    private var pendingQueue = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         screen = PlayerScreen(this)
         setContentView(screen.fullscreen.root)
         catalog = readCatalog()
+        queue = LocalQueue(screen, ServerSettings.load(this), ::playQueued)
 
         linkForm = LinkForm(screen, ::submit, ::configure)
         screen.refresh.setOnClickListener { app.history.refresh() }
@@ -73,6 +76,7 @@ class PlayerActivity : Activity() {
         }
         if (savedInstanceState != null) {
             pendingLink = savedInstanceState.getString("pending")
+            pendingQueue = savedInstanceState.getBoolean("pendingQueue")
             val title = savedInstanceState.getString("title") ?: "Film"
             val value = savedInstanceState.getString("value") ?: ""
             selected = when (savedInstanceState.getString("source")) {
@@ -86,18 +90,20 @@ class PlayerActivity : Activity() {
                 else -> null
             }
             positionMs = savedInstanceState.getLong("position").coerceAtLeast(0L)
+            if (savedInstanceState.getBoolean("queuePlaying")) queue.restore(selected)
         }
     }
 
     private fun configure(settings: ServerSettings) {
         cancelLookup()
-        if (selected?.source == Source.YOUTUBE) {
+        if (selected?.source == Source.YOUTUBE || queue.playing) {
             releasePlayers()
             selected = null
             positionMs = 0L
             screen.reset()
         }
         app.configure(settings)
+        queue = LocalQueue(screen, settings, ::playQueued)
         bindHistory()
         Toast.makeText(this, "Zapisano ustawienia serwera.", Toast.LENGTH_SHORT).show()
     }
@@ -136,13 +142,24 @@ class PlayerActivity : Activity() {
         linkForm.loading(false)
     }
 
-    private fun submit(link: String) {
+    private fun submit(link: String, toQueue: Boolean) {
+        pendingQueue = toQueue
         lookup?.cancel()
         pendingLink = link
         linkForm.loading(true)
         lookup = scope.launch {
             try {
                 val video = app.backend.resolve(link)
+                if (toQueue) {
+                    val message = if (queue.add(video)) {
+                        linkForm.added(link)
+                        "Dodano do kolejki."
+                    } else {
+                        "Ten film jest już w kolejce."
+                    }
+                    Toast.makeText(this@PlayerActivity, message, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
                 val entry = app.history.state.value.entries.find { it.videoId == video.value }
                 lookup = null
                 select(video, entry?.positionMs ?: 0L)
@@ -175,7 +192,22 @@ class PlayerActivity : Activity() {
         Catalog(emptyList(), listOf(e.message ?: "Błąd listy filmów."))
     }
 
+    private fun playQueued(video: Video?) {
+        if (!pendingQueue && pendingLink != null) cancelLookup()
+        selected = video
+        positionMs = 0L
+        if (video == null) {
+            releasePlayers()
+            screen.reset()
+            screen.message("Koniec kolejki.")
+            return
+        }
+        if (active) render(resumePlayback = true)
+        screen.root.post { screen.root.smoothScrollTo(0, 0) }
+    }
+
     private fun select(video: Video, startMs: Long = 0L) {
+        queue.stop()
         cancelLookup()
         selected = video
         positionMs = startMs
@@ -194,7 +226,11 @@ class PlayerActivity : Activity() {
             return
         }
         when (video.source) {
-            Source.MP4, Source.LOCAL -> mp4 = Mp4Player(screen, video, positionMs)
+            Source.MP4, Source.LOCAL -> mp4 = Mp4Player(
+                screen, video, positionMs,
+                resumePlayback = resumePlayback,
+                onFinished = { queue.finished(video) }
+            )
             Source.YOUTUBE -> {
                 screen.message("Pobieram strumienie…")
                 extraction = scope.launch {
@@ -207,6 +243,7 @@ class PlayerActivity : Activity() {
                         mp4 = Mp4Player(
                             screen, video, positionMs, source, resumePlayback,
                             saveProgress = history.recorder(video),
+                            onFinished = { queue.finished(video) },
                             refreshSource = if (canRefresh) ({ resume ->
                                 positionMs = mp4?.positionMs ?: positionMs
                                 render(canRefresh = false, resumePlayback = resume)
@@ -271,7 +308,7 @@ class PlayerActivity : Activity() {
         active = true
         bindHistory()
         render()
-        pendingLink?.let(::submit)
+        pendingLink?.let { submit(it, pendingQueue) }
     }
 
     override fun onPause() {
@@ -298,6 +335,8 @@ class PlayerActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putLong("position", mp4?.positionMs ?: positionMs)
         outState.putString("pending", pendingLink)
+        outState.putBoolean("pendingQueue", pendingQueue)
+        outState.putBoolean("queuePlaying", queue.playing)
         selected?.let { video ->
             outState.putString("source", video.source.name)
             outState.putString("value", video.value)

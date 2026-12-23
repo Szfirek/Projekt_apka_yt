@@ -24,6 +24,7 @@ internal class Mp4Player(
     private val source: PlaybackSource? = null,
     resumePlayback: Boolean = false,
     private val saveProgress: (Long) -> Unit = {},
+    private val onFinished: () -> Unit = {},
     private val refreshSource: ((Boolean) -> Unit)? = null
 ) : Player.Listener {
     private val view = PlayerView(screen.frame.context)
@@ -127,6 +128,15 @@ internal class Mp4Player(
             else -> "Ładowanie filmu…"
         })
         if (!dragging) updateProgress()
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState != Player.STATE_ENDED) return
+        screen.root.post {
+            if (view.player === player && player.playbackState == Player.STATE_ENDED) {
+                onFinished()
+            }
+        }
     }
 
     override fun onPlayerError(error: PlaybackException) {
