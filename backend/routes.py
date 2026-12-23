@@ -79,3 +79,11 @@ def save_history(
     data: HistoryUpdate, store: Annotated[HistoryStore, Depends(history_store)]
 ):
     return {"items": store.recent(data.items)}
+
+
+@router.delete("/history", response_model=HistoryResponse)
+def clear_history(
+    store: Annotated[HistoryStore, Depends(history_store)]
+):
+    store.clear()
+    return {"items": []}

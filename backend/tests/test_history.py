@@ -117,3 +117,35 @@ def test_setup_preserves_settings(tmp_path):
     assert path.read_text(encoding="utf-8") == first
     assert "KADR_MP4_HOSTS=example.org" in first
     assert first.count("POSTGRES_PASSWORD=") == first.count("KADR_API_TOKEN=") == 1
+
+
+
+def test_clear_history(client):
+    old = dict(VIDEO, watchedAtMs=NOW - 1000)
+    other = dict(old, videoId="Ab_12-cDe34")
+
+    assert save(client, old, other).status_code == 200
+
+    assert client.delete("/history").status_code == 401
+
+    assert len(
+        client.get("/history", headers=AUTH).json()["items"]
+    ) == 2
+
+    response = client.delete("/history", headers=AUTH)
+
+    assert response.status_code == 200
+    assert response.json() == {"items": []}
+
+    assert client.get(
+        "/history", headers=AUTH
+    ).json() == {"items": []}
+
+    assert save(client, old, other).json() == {"items": []}
+
+    new = dict(
+        VIDEO,
+        watchedAtMs=int(time() * 1000) + 100
+    )
+
+    assert save(client, new).json() == {"items": [new]}
