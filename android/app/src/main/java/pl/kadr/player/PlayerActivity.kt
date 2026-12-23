@@ -171,6 +171,7 @@ class PlayerActivity : Activity() {
                 val entry = app.history.state.value.entries.find { it.videoId == video.value }
                 lookup = null
                 select(video, entry?.positionMs ?: 0L)
+                linkForm.added(link)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
