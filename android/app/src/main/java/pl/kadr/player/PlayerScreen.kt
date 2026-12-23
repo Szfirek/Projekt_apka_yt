@@ -1,6 +1,6 @@
 package pl.kadr.player
 
-import android.content.Context
+import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -21,7 +21,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-internal class PlayerScreen(private val context: Context) {
+internal class PlayerScreen(private val context: Activity) {
     private val ink = Color.rgb(14, 20, 27)
     private val panel = Color.rgb(30, 40, 52)
     private val mint = Color.rgb(131, 231, 200)
@@ -64,6 +64,12 @@ internal class PlayerScreen(private val context: Context) {
     val root = ScrollView(context)
     private val body = column()
     val frame = FrameLayout(context)
+    val fullscreen = FullscreenController(
+        context,
+        root,
+        frame,
+        button("Pełny ekran")
+    )
     private val title = label(context.getString(R.string.choose_video), 25, light, true)
     private val status = label("Otwórz własny plik lub wybierz film z listy.", 15, muted)
     private val info = label("", 15, muted)
@@ -126,6 +132,7 @@ internal class PlayerScreen(private val context: Context) {
             marginStart = dp(10)
         })
         controls.line(actions, 12)
+        controls.line(fullscreen.button, 8)
         controls.visibility = View.GONE
         body.line(controls, 4)
         body.line(status, 12)

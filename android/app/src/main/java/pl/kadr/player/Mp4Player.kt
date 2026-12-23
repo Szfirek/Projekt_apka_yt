@@ -1,7 +1,6 @@
 package pl.kadr.player
 
 import android.net.Uri
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.SeekBar
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
@@ -48,7 +47,7 @@ internal class Mp4Player(
     init {
         view.useController = false
         view.player = player
-        screen.frame.addView(view, MATCH_PARENT, MATCH_PARENT)
+        screen.fullscreen.attach(view)
         player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player.setHandleAudioBecomingNoisy(true)
         player.addListener(this)
@@ -153,6 +152,7 @@ internal class Mp4Player(
             else -> "Nie można odtworzyć filmu. Sprawdź, czy link prowadzi bezpośrednio do MP4."
         }
         screen.message(message, true)
+        screen.fullscreen.exit()
     }
 
     private fun updateProgress() {
@@ -181,7 +181,7 @@ internal class Mp4Player(
         screen.pause.setOnClickListener(null)
         player.removeListener(this)
         view.player = null
-        screen.frame.removeView(view)
+        screen.fullscreen.detach()
         player.release()
     }
 }

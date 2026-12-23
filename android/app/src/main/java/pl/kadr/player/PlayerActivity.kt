@@ -24,6 +24,7 @@ import kotlinx.coroutines.runInterruptible
 import org.json.JSONException
 import java.io.IOException
 import android.app.AlertDialog
+import android.content.res.Configuration
 
 @UnstableApi
 class PlayerActivity : Activity() {
@@ -44,7 +45,7 @@ class PlayerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         screen = PlayerScreen(this)
-        setContentView(screen.root)
+        setContentView(screen.fullscreen.root)
         catalog = readCatalog()
 
         linkForm = LinkForm(screen, ::submit, ::configure)
@@ -256,6 +257,14 @@ class PlayerActivity : Activity() {
         }.getOrNull()
         select(Video(name ?: "Mój film", Source.LOCAL, uri.toString()))
     }
+    override fun onConfigurationChanged(
+        newConfig: Configuration
+    ) {
+        super.onConfigurationChanged(newConfig)
+
+        screen.fullscreen.rotate(newConfig)
+    }
+
 
     override fun onResume() {
         super.onResume()
