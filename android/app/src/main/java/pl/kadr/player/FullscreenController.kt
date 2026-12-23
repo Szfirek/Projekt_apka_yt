@@ -75,10 +75,11 @@ internal class FullscreenController(
 
         button.isEnabled = true
 
-        view.setFullscreenButtonClickListener {
-            exit()
+        view.setFullscreenButtonClickListener { isFullscreen ->
+            if (!isFullscreen && expanded) {
+                exit()
+            }
         }
-
         if (wanted) {
             enter()
         }
