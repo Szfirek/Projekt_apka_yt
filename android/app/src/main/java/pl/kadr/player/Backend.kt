@@ -85,8 +85,8 @@ internal class Backend(private val settings: ServerSettings) {
             503 -> "Usługa jest chwilowo niedostępna."
             else -> "Serwer Kadr zwrócił błąd HTTP ${code()}."
         }
-        throw ApiError(error)
+        throw ApiError(error, code())
     }
 }
 
-internal class ApiError(message: String) : IOException(message)
+internal class ApiError(message: String, val status: Int = 0) : IOException(message)

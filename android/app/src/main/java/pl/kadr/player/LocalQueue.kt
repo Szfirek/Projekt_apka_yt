@@ -1,6 +1,5 @@
 package pl.kadr.player
 
-import android.content.Context
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import org.json.JSONArray
@@ -73,17 +72,16 @@ internal class QueueItems(saved: String) {
 
 internal class LocalQueue(
     private val screen: PlayerScreen,
-    settings: ServerSettings,
+    private val inbox: ShareInbox,
+    private val retryShares: () -> Unit,
     private val play: (Video?) -> Unit
 ) {
     private val context = screen.root.context
-    private val prefs = context.getSharedPreferences(
-        "queue_" + settings.historyName, Context.MODE_PRIVATE
-    )
-    private val data = QueueItems(prefs.getString("items", "").orEmpty())
+    private val data = inbox.data
     val playing get() = data.playing
 
     init {
+        data.stop()
         draw()
     }
 
@@ -113,16 +111,32 @@ internal class LocalQueue(
     }
 
     private fun save() {
-        prefs.edit().putString("items", data.encode()).apply()
+        inbox.save()
         draw()
     }
 
-    private fun draw() {
+    fun draw() {
         val box = screen.queueBox
         box.removeAllViews()
+        val status = inbox.state.value
+        if (status.count > 0) {
+            box.addView(screen.queueLabel("Udostępnione linki do sprawdzenia · ${status.count}"))
+        }
+        if (status.message.isNotBlank()) box.addView(screen.queueLabel(status.message))
+        if (status.failed) {
+            box.addView(screen.button("Spróbuj ponownie").apply {
+                setOnClickListener { retryShares() }
+            })
+            box.addView(screen.button("Pomiń pierwszy link").apply {
+                setOnClickListener {
+                    inbox.skipFailed()
+                    retryShares()
+                }
+            })
+        }
         val items = data.items
         if (items.isEmpty()) {
-            box.addView(screen.queueLabel("Kolejka jest pusta."))
+            if (status.count == 0) box.addView(screen.queueLabel("Kolejka jest pusta."))
             return
         }
 

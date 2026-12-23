@@ -1,0 +1,638 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 7ba3281..91d7d5e 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -12,6 +12,24 @@
+         android:label="@string/app_name"
+         android:theme="@style/KadrTheme"
+         android:networkSecurityConfig="@xml/network_security_config">
++        <activity
++            android:name="pl.kadr.player.ShareActivity"
++            android:label="@string/share_target"
++            android:exported="true"
++            android:taskAffinity=""
++            android:noHistory="true"
++            android:excludeFromRecents="true"
++            android:theme="@android:style/Theme.NoDisplay">
++            <intent-filter>
++                <action android:name="android.intent.action.SEND" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:mimeType="text/plain" />
++            </intent-filter>
++        </activity>
++        <service
++            android:name="pl.kadr.player.ShareJobService"
++            android:permission="android.permission.BIND_JOB_SERVICE"
++            android:exported="true" />
+         <activity
+             android:name="pl.kadr.player.PlayerActivity"
+             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+diff --git a/android/app/src/main/java/pl/kadr/player/Backend.kt b/android/app/src/main/java/pl/kadr/player/Backend.kt
+index faf3954..664269c 100644
+--- a/android/app/src/main/java/pl/kadr/player/Backend.kt
++++ b/android/app/src/main/java/pl/kadr/player/Backend.kt
+@@ -85,8 +85,8 @@ internal class Backend(private val settings: ServerSettings) {
+             503 -> "Usługa jest chwilowo niedostępna."
+             else -> "Serwer Kadr zwrócił błąd HTTP ${code()}."
+         }
+-        throw ApiError(error)
++        throw ApiError(error, code())
+     }
+ }
+ 
+-internal class ApiError(message: String) : IOException(message)
++internal class ApiError(message: String, val status: Int = 0) : IOException(message)
+diff --git a/android/app/src/main/java/pl/kadr/player/KadrApplication.kt b/android/app/src/main/java/pl/kadr/player/KadrApplication.kt
+index c968754..ffa7fcb 100644
+--- a/android/app/src/main/java/pl/kadr/player/KadrApplication.kt
++++ b/android/app/src/main/java/pl/kadr/player/KadrApplication.kt
+@@ -15,10 +15,28 @@ class KadrApplication : Application() {
+     internal lateinit var history: WatchHistory
+         private set
+ 
++    internal lateinit var inbox: ShareInbox
++        private set
++    internal var serverConfigured = false
++        private set
++
+     internal fun configure(settings: ServerSettings) {
++        if (::inbox.isInitialized) inbox.close()
+         if (::history.isInitialized) history.close()
+         backend = Backend(settings)
+         history = WatchHistory(this, backend, settings)
++        serverConfigured = settings.address.isNotBlank()
++        val profile = settings.historyName
++        val prefs = getSharedPreferences("queue_" + profile, MODE_PRIVATE)
++        inbox = ShareInbox(
++            profile,
++            QueueItems(prefs.getString("items", "").orEmpty()),
++            prefs.getString("pendingShares", "[]").orEmpty(),
++            { items, pending ->
++                prefs.edit().putString("items", items).putString("pendingShares", pending).apply()
++            },
++            backend::resolve
++        )
+     }
+ 
+     override fun onCreate() {
+diff --git a/android/app/src/main/java/pl/kadr/player/LocalQueue.kt b/android/app/src/main/java/pl/kadr/player/LocalQueue.kt
+index 2272336..85f17e9 100644
+--- a/android/app/src/main/java/pl/kadr/player/LocalQueue.kt
++++ b/android/app/src/main/java/pl/kadr/player/LocalQueue.kt
+@@ -1,6 +1,5 @@
+ package pl.kadr.player
+ 
+-import android.content.Context
+ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+ import android.widget.LinearLayout
+ import org.json.JSONArray
+@@ -73,17 +72,16 @@ internal class QueueItems(saved: String) {
+ 
+ internal class LocalQueue(
+     private val screen: PlayerScreen,
+-    settings: ServerSettings,
++    private val inbox: ShareInbox,
++    private val retryShares: () -> Unit,
+     private val play: (Video?) -> Unit
+ ) {
+     private val context = screen.root.context
+-    private val prefs = context.getSharedPreferences(
+-        "queue_" + settings.historyName, Context.MODE_PRIVATE
+-    )
+-    private val data = QueueItems(prefs.getString("items", "").orEmpty())
++    private val data = inbox.data
+     val playing get() = data.playing
+ 
+     init {
++        data.stop()
+         draw()
+     }
+ 
+@@ -113,16 +111,32 @@ internal class LocalQueue(
+     }
+ 
+     private fun save() {
+-        prefs.edit().putString("items", data.encode()).apply()
++        inbox.save()
+         draw()
+     }
+ 
+-    private fun draw() {
++    fun draw() {
+         val box = screen.queueBox
+         box.removeAllViews()
++        val status = inbox.state.value
++        if (status.count > 0) {
++            box.addView(screen.queueLabel("Udostępnione linki do sprawdzenia · ${status.count}"))
++        }
++        if (status.message.isNotBlank()) box.addView(screen.queueLabel(status.message))
++        if (status.failed) {
++            box.addView(screen.button("Spróbuj ponownie").apply {
++                setOnClickListener { retryShares() }
++            })
++            box.addView(screen.button("Pomiń pierwszy link").apply {
++                setOnClickListener {
++                    inbox.skipFailed()
++                    retryShares()
++                }
++            })
++        }
+         val items = data.items
+         if (items.isEmpty()) {
+-            box.addView(screen.queueLabel("Kolejka jest pusta."))
++            if (status.count == 0) box.addView(screen.queueLabel("Kolejka jest pusta."))
+             return
+         }
+ 
+diff --git a/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt b/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt
+index 0d59b52..9b9bef4 100644
+--- a/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt
++++ b/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt
+@@ -36,7 +36,7 @@ class PlayerActivity : Activity() {
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+     private var lookup: Job? = null
+     private var extraction: Job? = null
+-    private var observeHistory: Job? = null
++    private var observeUpdates: Job? = null
+     private var pendingLink: String? = null
+     private var positionMs = 0L
+     private var active = false
+@@ -49,7 +49,7 @@ class PlayerActivity : Activity() {
+         screen = PlayerScreen(this)
+         setContentView(screen.fullscreen.root)
+         catalog = readCatalog()
+-        queue = LocalQueue(screen, ServerSettings.load(this), ::playQueued)
++        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
+ 
+         linkForm = LinkForm(screen, ::submit, ::configure)
+         screen.refresh.setOnClickListener { app.history.refresh() }
+@@ -103,15 +103,23 @@ class PlayerActivity : Activity() {
+             screen.reset()
+         }
+         app.configure(settings)
+-        queue = LocalQueue(screen, settings, ::playQueued)
+-        bindHistory()
++        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
++        bindUpdates()
+         Toast.makeText(this, "Zapisano ustawienia serwera.", Toast.LENGTH_SHORT).show()
+     }
+ 
+-    private fun bindHistory() {
+-        observeHistory?.cancel()
++    private fun retryShares() {
++        val inbox = app.inbox
++        scope.launch { inbox.process(retry = true) }
++    }
++
++    private fun bindUpdates() {
++        observeUpdates?.cancel()
+         val history = app.history
+-        observeHistory = scope.launch {
++        val inbox = app.inbox
++        observeUpdates = scope.launch {
++            launch { inbox.state.collect { queue.draw() } }
++            launch { inbox.process(retry = true) }
+             launch {
+                 while (isActive) {
+                     history.refresh()
+@@ -306,7 +314,7 @@ class PlayerActivity : Activity() {
+     override fun onResume() {
+         super.onResume()
+         active = true
+-        bindHistory()
++        bindUpdates()
+         render()
+         pendingLink?.let { submit(it, pendingQueue) }
+     }
+@@ -314,7 +322,7 @@ class PlayerActivity : Activity() {
+     override fun onPause() {
+         active = false
+         lookup?.cancel()
+-        observeHistory?.cancel()
++        observeUpdates?.cancel()
+         positionMs = mp4?.positionMs ?: positionMs
+         releasePlayers()
+         super.onPause()
+diff --git a/android/app/src/main/java/pl/kadr/player/ShareActivity.kt b/android/app/src/main/java/pl/kadr/player/ShareActivity.kt
+new file mode 100644
+index 0000000..35c9137
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/ShareActivity.kt
+@@ -0,0 +1,37 @@
++package pl.kadr.player
++
++import android.app.Activity
++import android.content.Intent
++import android.os.Bundle
++import android.widget.Toast
++
++class ShareActivity : Activity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        try {
++            if (savedInstanceState != null || intent.action != Intent.ACTION_SEND) return
++            val link = runCatching { sharedLink(intent) }.getOrNull()
++            val app = application as KadrApplication
++            val message = when {
++                link == null -> R.string.share_invalid
++                !app.serverConfigured -> R.string.share_configure
++                !app.inbox.accept(link) -> R.string.share_duplicate
++                ShareJobService.schedule(this, app.inbox.profile) -> R.string.share_received
++                else -> R.string.share_saved
++            }
++            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
++        } finally {
++            finish()
++        }
++    }
++
++    private fun sharedLink(data: Intent): String? {
++        if (!data.type?.substringBefore(';').equals("text/plain", ignoreCase = true)) return null
++        val text = data.getCharSequenceExtra(Intent.EXTRA_TEXT)
++        if (!text.isNullOrBlank()) return SharedVideo.extract(text)
++        val clip = data.clipData ?: return null
++        if (clip.itemCount != 1) return null
++        val item = clip.getItemAt(0)
++        return SharedVideo.extract(item.text ?: item.uri?.toString())
++    }
++}
+diff --git a/android/app/src/main/java/pl/kadr/player/ShareInbox.kt b/android/app/src/main/java/pl/kadr/player/ShareInbox.kt
+new file mode 100644
+index 0000000..ab18155
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/ShareInbox.kt
+@@ -0,0 +1,101 @@
++package pl.kadr.player
++
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import org.json.JSONArray
++import java.io.IOException
++
++internal data class ImportState(
++    val count: Int,
++    val message: String = "",
++    val failed: Boolean = false
++)
++
++internal class ShareInbox(
++    val profile: String,
++    val data: QueueItems,
++    saved: String,
++    private val persist: (String, String) -> Unit,
++    private val resolve: suspend (String) -> Video
++) {
++    private val lock = Mutex()
++    private val pending = ArrayDeque<String>()
++    private var closed = false
++
++    init {
++        val array = runCatching { JSONArray(saved) }.getOrNull()
++        if (array != null) {
++            for (i in 0 until array.length()) {
++                SharedVideo.extract(array.optString(i))?.let { pending.addLast(it) }
++            }
++        }
++    }
++
++    val state = MutableStateFlow(ImportState(pending.size))
++
++    fun accept(link: String): Boolean {
++        if (closed || link in pending) return false
++        pending.addLast(link)
++        save()
++        state.value = ImportState(pending.size)
++        return true
++    }
++
++    fun save() {
++        val array = JSONArray()
++        for (link in pending) array.put(link)
++        persist(data.encode(), array.toString())
++    }
++
++    fun close() {
++        closed = true
++    }
++
++    fun skipFailed() {
++        if (!state.value.failed || pending.isEmpty()) return
++        pending.removeFirst()
++        save()
++        state.value = ImportState(pending.size)
++    }
++
++    suspend fun process(retry: Boolean = false) = lock.withLock {
++        if (closed || (state.value.failed && !retry)) return@withLock
++        while (pending.isNotEmpty() && !closed) {
++            state.value = ImportState(pending.size, "Sprawdzam udostępnione linki…")
++            val result = try {
++                val video = resolve(pending.first())
++                if (closed) return@withLock
++                when {
++                    video.source != Source.YOUTUBE -> "Odrzucono link spoza YouTube."
++                    data.add(video) -> ""
++                    else -> "Ten film jest już w kolejce."
++                }
++            } catch (error: CancellationException) {
++                throw error
++            } catch (error: ApiError) {
++                val message = error.message ?: "Nie udało się sprawdzić linku."
++                if (error.status !in setOf(400, 403, 404, 422)) {
++                    failed(message)
++                    return@withLock
++                }
++                message
++            } catch (_: IOException) {
++                failed("Brak połączenia z serwerem Kadr.")
++                return@withLock
++            } catch (_: Exception) {
++                failed("Nie udało się sprawdzić linku. Sprawdź ustawienia serwera.")
++                return@withLock
++            }
++            if (closed) return@withLock
++            pending.removeFirst()
++            save()
++            state.value = ImportState(pending.size, result)
++        }
++    }
++
++    private fun failed(message: String) {
++        state.value = ImportState(pending.size, message, true)
++    }
++}
+diff --git a/android/app/src/main/java/pl/kadr/player/ShareJobService.kt b/android/app/src/main/java/pl/kadr/player/ShareJobService.kt
+new file mode 100644
+index 0000000..0589674
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/ShareJobService.kt
+@@ -0,0 +1,56 @@
++package pl.kadr.player
++
++import android.app.job.JobInfo
++import android.app.job.JobParameters
++import android.app.job.JobScheduler
++import android.app.job.JobService
++import android.app.job.JobWorkItem
++import android.content.ComponentName
++import android.content.Context
++import android.os.PersistableBundle
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.launch
++
++class ShareJobService : JobService() {
++    private var worker: Job? = null
++
++    override fun onStartJob(params: JobParameters): Boolean {
++        worker = CoroutineScope(Dispatchers.Main).launch {
++            while (isActive) {
++                val work = params.dequeueWork() ?: break
++                val inbox = (application as KadrApplication).inbox
++                if (work.extras.getString(PROFILE) == inbox.profile) {
++                    inbox.process()
++                }
++                if (isActive) params.completeWork(work)
++            }
++        }
++        return true
++    }
++
++    override fun onStopJob(params: JobParameters): Boolean {
++        worker?.cancel()
++        worker = null
++        return true
++    }
++
++    companion object {
++        private const val PROFILE = "profile"
++        private const val JOB_ID = 101
++
++        internal fun schedule(context: Context, profile: String): Boolean {
++            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
++            val info = JobInfo.Builder(JOB_ID, ComponentName(context, ShareJobService::class.java))
++                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
++                .build()
++            val extras = PersistableBundle().apply { putString(PROFILE, profile) }
++            val work = JobWorkItem.Builder().setExtras(extras).build()
++            return runCatching {
++                scheduler.enqueue(info, work) == JobScheduler.RESULT_SUCCESS
++            }.getOrDefault(false)
++        }
++    }
++}
+diff --git a/android/app/src/main/java/pl/kadr/player/SharedVideo.kt b/android/app/src/main/java/pl/kadr/player/SharedVideo.kt
+new file mode 100644
+index 0000000..bae3287
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/SharedVideo.kt
+@@ -0,0 +1,22 @@
++package pl.kadr.player
++
++import java.net.URI
++
++internal object SharedVideo {
++    private val hosts = setOf("youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com")
++    private val links = Regex("""(?i)https?://[^\s<>"«»]+""")
++
++    fun extract(text: CharSequence?): String? {
++        if (text == null || text.length !in 1..8192) return null
++        val match = links.findAll(text).singleOrNull() ?: return null
++        val start = match.range.first
++        if (start > 0 && !text[start - 1].isWhitespace() && text[start - 1] !in "(<[\"«") {
++            return null
++        }
++        val link = match.value.trimEnd('.', ',', ';', '!', ')', ']', '}', '’', '”')
++        if (link.length > 2048) return null
++        val uri = runCatching { URI(link) }.getOrNull() ?: return null
++        if (uri.rawAuthority?.lowercase() !in hosts) return null
++        return link
++    }
++}
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index cc78aad..29fb6f6 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -2,4 +2,10 @@
+     <string name="app_name">Kadr</string>
+     <string name="choose_video">Wybierz film</string>
+     <string name="playback_time">"%1$s  /  %2$s"</string>
++    <string name="share_target">Kadr – Dodaj do kolejki</string>
++    <string name="share_invalid">Udostępnij jeden link do filmu w YouTube.</string>
++    <string name="share_configure">Najpierw skonfiguruj serwer w aplikacji Kadr.</string>
++    <string name="share_duplicate">Ten link już czeka na sprawdzenie.</string>
++    <string name="share_received">Kadr przyjął link do sprawdzenia.</string>
++    <string name="share_saved">Link zapisany. Otwórz Kadr, aby go sprawdzić.</string>
+ </resources>
+diff --git a/android/app/src/test/java/pl/kadr/player/ShareInboxTest.kt b/android/app/src/test/java/pl/kadr/player/ShareInboxTest.kt
+new file mode 100644
+index 0000000..41852f2
+--- /dev/null
++++ b/android/app/src/test/java/pl/kadr/player/ShareInboxTest.kt
+@@ -0,0 +1,162 @@
++package pl.kadr.player
++
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.*
++import org.junit.Test
++import java.io.IOException
++
++class ShareInboxTest {
++    private val a = Video("Film A", Source.YOUTUBE, "Ab_12-cDe34")
++    private val b = Video("Film B", Source.YOUTUBE, "t-ttQuXhhZU")
++    private val first = "https://youtu.be/${a.value}?si=example"
++    private val second = "https://www.youtube.com/watch?v=${b.value}&t=20"
++    private var saved = ""
++    private var pending = "[]"
++
++    private fun inbox(resolve: suspend (String) -> Video) = ShareInbox(
++        "profile", QueueItems(saved), pending,
++        { videos, links -> saved = videos; pending = links }, resolve
++    )
++
++    @Test fun extractsOnlyTheUrlFromShareText() {
++        assertEquals(first, SharedVideo.extract(first))
++        assertEquals(second, SharedVideo.extract("Obejrzyj Film B\n$second"))
++        assertEquals(first, SharedVideo.extract("Zobacz ($first)."))
++        val mobile = "https://m.youtube.com/watch?v=${a.value}"
++        assertEquals(mobile, SharedVideo.extract(" Film A $mobile "))
++    }
++
++    @Test fun rejectsAmbiguousAndUnrelatedShares() {
++        for (text in listOf(
++            null, "", "Tylko tekst", "$first\n$second",
++            "https://youtu.be.example.org/${a.value}",
++            "https://youtube.com@evil.example/watch?v=${a.value}",
++            "https://example.org/film.mp4", "file:///test.mp4",
++            "x$first", "a".repeat(9000) + " $first"
++        )) assertNull(SharedVideo.extract(text))
++    }
++
++    @Test fun preservesOrderAfterRestartAndWaitsForPlay() = runBlocking {
++        val before = inbox { error("Nie wywołuj sieci przy zapisie") }
++        assertTrue(before.accept(first))
++        assertFalse(before.accept(first))
++        assertTrue(before.accept(second))
++        val after = inbox { if (it == first) a else b }
++        after.process()
++        assertFalse(after.data.playing)
++        assertEquals(listOf(a, b), QueueItems(saved).items)
++        assertEquals("[]", pending)
++        after.data.move(1, -1)
++        assertEquals(b, after.data.start())
++        assertEquals(a, after.data.next())
++    }
++
++    @Test fun differentLinkToSameIdIsNotAddedAgain() = runBlocking {
++        val store = inbox { a }
++        store.accept(first)
++        store.accept("https://www.youtube.com/watch?v=${a.value}")
++        store.process()
++        assertEquals(listOf(a), store.data.items)
++        assertTrue(store.state.value.message.contains("już"))
++    }
++
++    @Test fun manualEditsAreNotOverwrittenByDelayedResponse() = runBlocking {
++        val answer = CompletableDeferred<Video>()
++        val entered = CompletableDeferred<Unit>()
++        var calls = 0
++        val store = inbox {
++            calls++
++            entered.complete(Unit)
++            answer.await()
++        }
++        store.accept(second)
++        val background = launch { store.process() }
++        entered.await()
++        val foreground = launch { store.process() }
++        store.data.add(a)
++        store.data.start()
++        store.save()
++        answer.complete(b)
++        background.join()
++        foreground.join()
++        assertEquals(1, calls)
++        assertTrue(store.data.playing)
++        assertEquals(listOf(a, b), QueueItems(saved).items)
++    }
++
++    @Test fun interruptedRequestIsRetriedLater() = runBlocking {
++        val entered = CompletableDeferred<Unit>()
++        val store = inbox {
++            entered.complete(Unit)
++            CompletableDeferred<Video>().await()
++        }
++        store.accept(first)
++        val job = launch { store.process() }
++        entered.await()
++        job.cancelAndJoin()
++        val restored = inbox { a }
++        restored.process()
++        assertEquals(listOf(a), restored.data.items)
++    }
++
++    @Test fun outageKeepsLinksForRetry() = runBlocking {
++        var offline = true
++        val store = inbox {
++            if (offline) throw IOException()
++            if (it == first) a else b
++        }
++        store.accept(first)
++        store.accept(second)
++        store.process()
++        assertTrue(store.state.value.failed)
++        assertEquals(2, store.state.value.count)
++        assertTrue(store.data.items.isEmpty())
++        offline = false
++        store.process(retry = true)
++        assertEquals(listOf(a, b), store.data.items)
++        assertFalse(store.state.value.failed)
++    }
++
++    @Test fun rejectedPlaylistDoesNotBlockNextVideo() = runBlocking {
++        val store = inbox {
++            if (it.contains("playlist")) throw ApiError("Playlista", 400)
++            b
++        }
++        store.accept("https://youtube.com/playlist?list=PL123")
++        store.accept(second)
++        store.process()
++        assertEquals(listOf(b), store.data.items)
++        assertEquals(0, store.state.value.count)
++    }
++
++    @Test fun canSkipAFailedShare() = runBlocking {
++        val store = inbox {
++            if (it == first) throw ApiError("Błąd serwera", 502)
++            b
++        }
++        store.accept(first)
++        store.accept(second)
++        store.process()
++        assertTrue(store.state.value.failed)
++        store.skipFailed()
++        store.process()
++        assertEquals(listOf(b), store.data.items)
++    }
++
++    @Test fun switchingProfileDoesNotCommitAnOldResponse() = runBlocking {
++        val entered = CompletableDeferred<Unit>()
++        val reply = CompletableDeferred<Video>()
++        val store = inbox { entered.complete(Unit); reply.await() }
++        store.accept(first)
++        val processing = launch { store.process() }
++        entered.await()
++        store.close()
++        reply.complete(a)
++        processing.join()
++        assertTrue(store.data.items.isEmpty())
++        assertTrue(pending.contains(a.value))
++    }
++}

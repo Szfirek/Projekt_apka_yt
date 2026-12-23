@@ -2,4 +2,10 @@
     <string name="app_name">Kadr</string>
     <string name="choose_video">Wybierz film</string>
     <string name="playback_time">"%1$s  /  %2$s"</string>
+    <string name="share_target">Kadr – Dodaj do kolejki</string>
+    <string name="share_invalid">Udostępnij jeden link do filmu w YouTube.</string>
+    <string name="share_configure">Najpierw skonfiguruj serwer w aplikacji Kadr.</string>
+    <string name="share_duplicate">Ten link już czeka na sprawdzenie.</string>
+    <string name="share_received">Kadr przyjął link do sprawdzenia.</string>
+    <string name="share_saved">Link zapisany. Otwórz Kadr, aby go sprawdzić.</string>
 </resources>

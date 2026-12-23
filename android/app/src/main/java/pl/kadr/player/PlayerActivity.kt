@@ -36,7 +36,7 @@ class PlayerActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lookup: Job? = null
     private var extraction: Job? = null
-    private var observeHistory: Job? = null
+    private var observeUpdates: Job? = null
     private var pendingLink: String? = null
     private var positionMs = 0L
     private var active = false
@@ -49,7 +49,7 @@ class PlayerActivity : Activity() {
         screen = PlayerScreen(this)
         setContentView(screen.fullscreen.root)
         catalog = readCatalog()
-        queue = LocalQueue(screen, ServerSettings.load(this), ::playQueued)
+        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
 
         linkForm = LinkForm(screen, ::submit, ::configure)
         screen.refresh.setOnClickListener { app.history.refresh() }
@@ -103,15 +103,23 @@ class PlayerActivity : Activity() {
             screen.reset()
         }
         app.configure(settings)
-        queue = LocalQueue(screen, settings, ::playQueued)
-        bindHistory()
+        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
+        bindUpdates()
         Toast.makeText(this, "Zapisano ustawienia serwera.", Toast.LENGTH_SHORT).show()
     }
 
-    private fun bindHistory() {
-        observeHistory?.cancel()
+    private fun retryShares() {
+        val inbox = app.inbox
+        scope.launch { inbox.process(retry = true) }
+    }
+
+    private fun bindUpdates() {
+        observeUpdates?.cancel()
         val history = app.history
-        observeHistory = scope.launch {
+        val inbox = app.inbox
+        observeUpdates = scope.launch {
+            launch { inbox.state.collect { queue.draw() } }
+            launch { inbox.process(retry = true) }
             launch {
                 while (isActive) {
                     history.refresh()
@@ -306,7 +314,7 @@ class PlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         active = true
-        bindHistory()
+        bindUpdates()
         render()
         pendingLink?.let { submit(it, pendingQueue) }
     }
@@ -314,7 +322,7 @@ class PlayerActivity : Activity() {
     override fun onPause() {
         active = false
         lookup?.cancel()
-        observeHistory?.cancel()
+        observeUpdates?.cancel()
         positionMs = mp4?.positionMs ?: positionMs
         releasePlayers()
         super.onPause()
