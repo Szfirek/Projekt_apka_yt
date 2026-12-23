@@ -3,12 +3,12 @@ package pl.kadr.player
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.os.IBinder
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.view.View
 import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.CancellationException
@@ -20,7 +20,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import org.json.JSONException
 import java.io.IOException
 import android.app.AlertDialog
@@ -35,7 +34,31 @@ class PlayerActivity : Activity() {
     private val app get() = application as KadrApplication
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lookup: Job? = null
-    private var extraction: Job? = null
+    private var playback: PlaybackService? = null
+    private var watching: Job? = null
+    private var pendingPlay = false
+    private var restoreQueue = false
+    private var bound = false
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            val service = (binder as PlaybackService.Connection).playback
+            playback = service
+            if (service.screen.value.video == null || pendingPlay) {
+                selected?.let {
+                    if (restoreQueue) queue.restore(it)
+                    service.load(it, positionMs, pendingPlay)
+                }
+            }
+            restoreQueue = false
+            pendingPlay = false
+            watchPlayback()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            detach()
+            playback = null
+        }
+    }
     private var observeUpdates: Job? = null
     private var pendingLink: String? = null
     private var positionMs = 0L
@@ -49,7 +72,7 @@ class PlayerActivity : Activity() {
         screen = PlayerScreen(this)
         setContentView(screen.fullscreen.root)
         catalog = readCatalog()
-        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
+        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued) { playback?.publish() }
 
         linkForm = LinkForm(screen, ::submit, ::configure)
         screen.refresh.setOnClickListener { app.history.refresh() }
@@ -71,8 +94,9 @@ class PlayerActivity : Activity() {
         }
         screen.pick.setOnClickListener { chooseFile() }
         screen.retry.setOnClickListener {
-            positionMs = mp4?.positionMs ?: positionMs
-            render()
+            playback?.let { service ->
+                service.screen.value.video?.let { service.load(it, service.position, false) }
+            }
         }
         if (savedInstanceState != null) {
             pendingLink = savedInstanceState.getString("pending")
@@ -90,20 +114,24 @@ class PlayerActivity : Activity() {
                 else -> null
             }
             positionMs = savedInstanceState.getLong("position").coerceAtLeast(0L)
-            if (savedInstanceState.getBoolean("queuePlaying")) queue.restore(selected)
+            restoreQueue = savedInstanceState.getBoolean("queuePlaying")
+        }
+        bound = bindService(Intent(this, PlaybackService::class.java), connection, BIND_AUTO_CREATE)
+        if (!bound) {
+            screen.message("Nie udało się połączyć z odtwarzaczem.", true)
         }
     }
 
     private fun configure(settings: ServerSettings) {
         cancelLookup()
-        if (selected?.source == Source.YOUTUBE || queue.playing) {
-            releasePlayers()
+        if (selected != null || queue.playing) {
+            playback?.clear()
             selected = null
             positionMs = 0L
             screen.reset()
         }
         app.configure(settings)
-        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
+        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued) { playback?.publish() }
         bindUpdates()
         Toast.makeText(this, "Zapisano ustawienia serwera.", Toast.LENGTH_SHORT).show()
     }
@@ -203,76 +231,60 @@ class PlayerActivity : Activity() {
 
     private fun playQueued(video: Video?) {
         if (!pendingQueue && pendingLink != null) cancelLookup()
-        selected = video
-        positionMs = 0L
         if (video == null) {
-            releasePlayers()
-            screen.reset()
-            screen.message("Koniec kolejki.")
+            playback?.clear(true)
             return
         }
-        if (active) render(resumePlayback = true)
-        screen.root.post { screen.root.smoothScrollTo(0, 0) }
+        show(video, 0, true)
     }
 
     private fun select(video: Video, startMs: Long = 0L) {
         queue.stop()
         cancelLookup()
+        show(video, startMs, false)
+    }
+
+    private fun show(video: Video, startMs: Long, autoplay: Boolean) {
         selected = video
         positionMs = startMs
-        if (active) render()
+        pendingPlay = playback == null && autoplay
+        playback?.load(video, startMs, autoplay)
         screen.root.post { screen.root.smoothScrollTo(0, 0) }
     }
 
-    private fun render(canRefresh: Boolean = true, resumePlayback: Boolean = false) {
-        val video = selected ?: return
-        releasePlayers()
-        screen.begin(video)
-        if (video.source != Source.LOCAL && !hasInternet()) {
-            screen.frame.visibility = View.GONE
-            screen.controls.visibility = View.GONE
-            screen.message("Brak internetu. Połącz się z siecią lub wybierz plik z telefonu.", true)
-            return
-        }
-        when (video.source) {
-            Source.MP4, Source.LOCAL -> mp4 = Mp4Player(
-                screen, video, positionMs,
-                resumePlayback = resumePlayback,
-                onFinished = { queue.finished(video) }
-            )
-            Source.YOUTUBE -> {
-                screen.message("Pobieram strumienie…")
-                extraction = scope.launch {
-                    try {
-                        val source = runInterruptible(app.extractorDispatcher) {
-                            YouTubeResolver.resolve(video.value)
+    private fun detach() {
+        watching?.cancel()
+        mp4?.release()
+        mp4 = null
+    }
+
+    private fun watchPlayback() {
+        val service = playback ?: return
+        if (!active) return
+        detach()
+        watching = scope.launch {
+            service.screen.collect { state ->
+                mp4?.release()
+                mp4 = null
+                selected = state.video
+                queue.draw()
+                if (state.video == null) {
+                    screen.reset()
+                    if (state.endedQueue) screen.message("Koniec kolejki.")
+                } else {
+                    screen.begin(state.video)
+                    state.source?.let { screen.showQuality(it) }
+                    when {
+                        state.error != null -> {
+                            screen.fullscreen.exit()
+                            screen.message(state.error, true)
                         }
-                        screen.showQuality(source)
-                        val history = app.history
-                        mp4 = Mp4Player(
-                            screen, video, positionMs, source, resumePlayback,
-                            saveProgress = history.recorder(video),
-                            onFinished = { queue.finished(video) },
-                            refreshSource = if (canRefresh) ({ resume ->
-                                positionMs = mp4?.positionMs ?: positionMs
-                                render(canRefresh = false, resumePlayback = resume)
-                            }) else null
-                        )
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        screen.message(YouTubeResolver.errorMessage(error), true)
+                        state.loading -> screen.message("Ładowanie filmu…")
+                        else -> mp4 = Mp4Player(screen, service)
                     }
                 }
             }
         }
-    }
-
-    private fun hasInternet(): Boolean {
-        val service = getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = service.activeNetwork ?: return false
-        return service.getNetworkCapabilities(network)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }
 
     private fun chooseFile() {
@@ -316,7 +328,7 @@ class PlayerActivity : Activity() {
         super.onResume()
         active = true
         bindUpdates()
-        render()
+        watchPlayback()
         pendingLink?.let { submit(it, pendingQueue) }
     }
 
@@ -324,29 +336,30 @@ class PlayerActivity : Activity() {
         active = false
         lookup?.cancel()
         observeUpdates?.cancel()
-        positionMs = mp4?.positionMs ?: positionMs
-        releasePlayers()
+        positionMs = playback?.position ?: positionMs
         super.onPause()
     }
 
-    private fun releasePlayers() {
-        extraction?.cancel()
-        mp4?.release()
-        mp4 = null
+    override fun onStop() {
+        detach()
+        super.onStop()
     }
 
     override fun onDestroy() {
+        detach()
+        if (bound) unbindService(connection)
+        playback = null
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putLong("position", mp4?.positionMs ?: positionMs)
+        outState.putLong("position", playback?.position ?: positionMs)
         outState.putString("pending", pendingLink)
         outState.putBoolean("pendingQueue", pendingQueue)
         outState.putBoolean("queuePlaying", queue.playing)
-        selected?.let { video ->
+        (playback?.screen?.value?.video ?: selected)?.let { video ->
             outState.putString("source", video.source.name)
             outState.putString("value", video.value)
             outState.putString("title", video.title)

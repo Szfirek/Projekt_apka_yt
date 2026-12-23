@@ -1,0 +1,1035 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 91d7d5e..c00ab33 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -3,6 +3,10 @@
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+ 
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
++    <uses-permission android:name="android.permission.WAKE_LOCK" />
++
+     <application
+         android:allowBackup="false"
+         android:dataExtractionRules="@xml/backup_rules"
+@@ -12,6 +16,10 @@
+         android:label="@string/app_name"
+         android:theme="@style/KadrTheme"
+         android:networkSecurityConfig="@xml/network_security_config">
++        <service
++            android:name="pl.kadr.player.PlaybackService"
++            android:foregroundServiceType="mediaPlayback"
++            android:exported="false" />
+         <activity
+             android:name="pl.kadr.player.ShareActivity"
+             android:label="@string/share_target"
+diff --git a/android/app/src/main/java/pl/kadr/player/LocalQueue.kt b/android/app/src/main/java/pl/kadr/player/LocalQueue.kt
+index 85f17e9..e5fa095 100644
+--- a/android/app/src/main/java/pl/kadr/player/LocalQueue.kt
++++ b/android/app/src/main/java/pl/kadr/player/LocalQueue.kt
+@@ -41,6 +41,10 @@ internal class QueueItems(saved: String) {
+         if (index in rows.indices && !(playing && index == 0)) rows.removeAt(index)
+     }
+ 
++    fun advance(current: Video, onNext: (Video?) -> Unit) {
++        if (playing && rows.firstOrNull()?.value == current.value) onNext(next())
++    }
++
+     fun next(): Video? {
+         if (!playing) return null
+         rows.removeAt(0)
+@@ -74,14 +78,14 @@ internal class LocalQueue(
+     private val screen: PlayerScreen,
+     private val inbox: ShareInbox,
+     private val retryShares: () -> Unit,
+-    private val play: (Video?) -> Unit
++    private val play: (Video?) -> Unit,
++    private val onChange: () -> Unit
+ ) {
+     private val context = screen.root.context
+     private val data = inbox.data
+     val playing get() = data.playing
+ 
+     init {
+-        data.stop()
+         draw()
+     }
+ 
+@@ -104,14 +108,15 @@ internal class LocalQueue(
+     }
+ 
+     fun finished(video: Video) {
+-        if (!playing || data.items.firstOrNull()?.value != video.value) return
+-        val next = data.next()
+-        save()
+-        play(next)
++        data.advance(video) { next ->
++            save()
++            play(next)
++        }
+     }
+ 
+     private fun save() {
+         inbox.save()
++        onChange()
+         draw()
+     }
+ 
+diff --git a/android/app/src/main/java/pl/kadr/player/MediaControls.kt b/android/app/src/main/java/pl/kadr/player/MediaControls.kt
+new file mode 100644
+index 0000000..a0e1117
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/MediaControls.kt
+@@ -0,0 +1,119 @@
++package pl.kadr.player
++
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.Intent
++import android.graphics.drawable.Icon
++import android.media.MediaMetadata
++import android.media.session.MediaSession
++import android.media.session.PlaybackState
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++
++@UnstableApi
++internal class MediaControls(private val service: PlaybackService) {
++    private val session = MediaSession(service, "Kadr")
++    private val manager = service.getSystemService(NotificationManager::class.java)!!
++    private val open = PendingIntent.getActivity(service, 0,
++        Intent(service, PlayerActivity::class.java).addFlags(
++            Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
++        ), PendingIntent.FLAG_IMMUTABLE)
++    private var last: List<Any?>? = null
++
++    init {
++        manager.createNotificationChannel(NotificationChannel(
++            "playback", "Odtwarzanie", NotificationManager.IMPORTANCE_LOW
++        ))
++        session.setSessionActivity(open)
++        session.setCallback(object : MediaSession.Callback() {
++            override fun onPlay() = service.play()
++            override fun onPause() = service.pause()
++            override fun onStop() = service.clear()
++            override fun onSkipToNext() {
++                if (service.canSkip) service.skip()
++            }
++            override fun onSeekTo(pos: Long) {
++                val player = service.player
++                if (player.isCurrentMediaItemSeekable) player.seekTo(pos.coerceAtLeast(0))
++            }
++        })
++    }
++
++    private fun command(name: String) = PendingIntent.getService(service, 0,
++        Intent(service, PlaybackService::class.java).setAction(name), PendingIntent.FLAG_IMMUTABLE)
++
++    private fun action(icon: Int, label: String, name: String) =
++        Notification.Action.Builder(Icon.createWithResource(service, icon), label, command(name)).build()
++
++    fun notification(): Notification {
++        val video = service.screen.value.video
++        val builder = Notification.Builder(service, "playback")
++            .setSmallIcon(android.R.drawable.ic_media_play)
++            .setContentTitle(video?.title ?: "Kadr")
++            .setContentText(video?.details?.author ?: "Kadr")
++            .setContentIntent(open)
++            .setDeleteIntent(command("stop"))
++            .setCategory(Notification.CATEGORY_TRANSPORT)
++            .setOnlyAlertOnce(true)
++            .setShowWhen(false)
++            .setOngoing(service.isRequested())
++        if (service.isRequested()) builder.addAction(action(android.R.drawable.ic_media_pause, "Pauza", "pause"))
++        else builder.addAction(action(android.R.drawable.ic_media_play, "Odtwórz", "play"))
++        if (service.canSkip) builder.addAction(action(android.R.drawable.ic_media_next, "Następny", "next"))
++        builder.addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "Zatrzymaj", "stop"))
++        val style = Notification.MediaStyle().setMediaSession(session.sessionToken)
++        if (service.canSkip) style.setShowActionsInCompactView(0, 1) else style.setShowActionsInCompactView(0)
++        return builder.setStyle(style).build()
++    }
++
++    fun activate() {
++        session.isActive = true
++        update()
++    }
++
++    fun update() {
++        val screen = service.screen.value
++        val video = screen.video ?: return
++        val player = service.player
++        val requested = service.isRequested()
++        val state = when {
++            !requested -> PlaybackState.STATE_PAUSED
++            screen.loading || player.playbackState == Player.STATE_BUFFERING -> PlaybackState.STATE_BUFFERING
++            player.isPlaying -> PlaybackState.STATE_PLAYING
++            else -> PlaybackState.STATE_PAUSED
++        }
++        var actions = PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or
++            PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_STOP
++        if (service.canSkip) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
++        if (player.isCurrentMediaItemSeekable) actions = actions or PlaybackState.ACTION_SEEK_TO
++        val speed = if (player.isPlaying) player.playbackParameters.speed else 0f
++        session.setPlaybackState(PlaybackState.Builder()
++            .setState(state, service.position, speed)
++            .setBufferedPosition(player.bufferedPosition)
++            .setActions(actions).build())
++        val key = listOf(video, player.duration, requested, service.canSkip)
++        if (key == last) return
++        last = key
++        val metadata = MediaMetadata.Builder()
++            .putString(MediaMetadata.METADATA_KEY_TITLE, video.title)
++            .putString(MediaMetadata.METADATA_KEY_ARTIST, video.details?.author ?: "Kadr")
++        if (player.duration > 0) metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, player.duration)
++        session.setMetadata(metadata.build())
++        updateMediaSessionNotification()
++    }
++
++    @android.annotation.SuppressLint("NotificationPermission")
++    private fun updateMediaSessionNotification() {
++        manager.notify(61, notification())
++    }
++
++    fun deactivate() {
++        last = null
++        session.isActive = false
++        session.setPlaybackState(null)
++    }
++
++    fun release() = session.release()
++}
+diff --git a/android/app/src/main/java/pl/kadr/player/Mp4Player.kt b/android/app/src/main/java/pl/kadr/player/Mp4Player.kt
+index a12f1e7..f91c848 100644
+--- a/android/app/src/main/java/pl/kadr/player/Mp4Player.kt
++++ b/android/app/src/main/java/pl/kadr/player/Mp4Player.kt
+@@ -1,46 +1,24 @@
+ package pl.kadr.player
+ 
+-import android.net.Uri
+ import android.widget.SeekBar
+-import androidx.media3.common.AudioAttributes
+-import androidx.media3.common.MediaItem
+-import androidx.media3.common.MimeTypes
+-import androidx.media3.common.PlaybackException
+ import androidx.media3.common.Player
+ import androidx.media3.common.util.UnstableApi
+-import androidx.media3.datasource.HttpDataSource
+-import androidx.media3.datasource.DefaultHttpDataSource
+-import androidx.media3.exoplayer.source.MergingMediaSource
+-import androidx.media3.exoplayer.source.ProgressiveMediaSource
+-import androidx.media3.exoplayer.ExoPlayer
+ import androidx.media3.ui.PlayerView
+ import java.util.Locale
+ 
+ @UnstableApi
+ internal class Mp4Player(
+     private val screen: PlayerScreen,
+-    private val video: Video,
+-    startMs: Long,
+-    private val source: PlaybackSource? = null,
+-    resumePlayback: Boolean = false,
+-    private val saveProgress: (Long) -> Unit = {},
+-    private val onFinished: () -> Unit = {},
+-    private val refreshSource: ((Boolean) -> Unit)? = null
++    private val playback: PlaybackService
+ ) : Player.Listener {
+     private val view = PlayerView(screen.frame.context)
+-    private val player = ExoPlayer.Builder(view.context).build()
++    private val player = playback.player
+     private var dragging = false
+-    private var started = false
+-    private var lastSave = 0L
+-    private var savedPosition: Long? = null
+-    val positionMs: Long get() = player.currentPosition.coerceAtLeast(0L)
++    private val positionMs get() = player.currentPosition.coerceAtLeast(0L)
+ 
+     private val ticker = object : Runnable {
+         override fun run() {
+             if (!dragging && player.playerError == null) updateProgress()
+-            if (player.isPlaying && android.os.SystemClock.elapsedRealtime() - lastSave >= 30000L) {
+-                record()
+-            }
+             screen.seek.postDelayed(this, 400L)
+         }
+     }
+@@ -49,14 +27,9 @@ internal class Mp4Player(
+         view.useController = false
+         view.player = player
+         screen.fullscreen.attach(view)
+-        player.setAudioAttributes(AudioAttributes.DEFAULT, true)
+-        player.setHandleAudioBecomingNoisy(true)
+         player.addListener(this)
+-        screen.play.setOnClickListener {
+-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+-            player.play()
+-        }
+-        screen.pause.setOnClickListener { player.pause() }
++        screen.play.setOnClickListener { playback.play() }
++        screen.pause.setOnClickListener { playback.pause() }
+         screen.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+             override fun onStartTrackingTouch(bar: SeekBar) { dragging = true }
+ 
+@@ -72,51 +45,13 @@ internal class Mp4Player(
+                 if (player.duration > 0) player.seekTo(player.duration * bar.progress / bar.max)
+             }
+         })
+-        when {
+-            source == null -> {
+-                val item = MediaItem.Builder()
+-                    .setUri(Uri.parse(video.value))
+-                    .setMimeType(MimeTypes.VIDEO_MP4)
+-                    .build()
+-                player.setMediaItem(item, startMs)
+-            }
+-            source.audioUrl != null -> {
+-                val factory = ProgressiveMediaSource.Factory(DefaultHttpDataSource.Factory())
+-                val image = factory.createMediaSource(MediaItem.fromUri(source.url))
+-                val audio = factory.createMediaSource(MediaItem.fromUri(source.audioUrl))
+-                player.setMediaSource(MergingMediaSource(true, true, image, audio), startMs)
+-            }
+-            else -> {
+-                val media = MediaItem.Builder().setUri(source.url)
+-                source.manifestType?.let {
+-                    media.setMimeType(it)
+-                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+-                        .setMaxVideoSize(Int.MAX_VALUE, StreamSelector.TARGET_HEIGHT)
+-                        .build()
+-                }
+-                player.setMediaItem(media.build(), startMs)
+-            }
+-        }
+-        player.playWhenReady = resumePlayback
+-        player.prepare()
++        update()
+         screen.seek.post(ticker)
+     }
+ 
+-    private fun record() {
+-        if (!started) return
+-        lastSave = android.os.SystemClock.elapsedRealtime()
+-        val position = if (player.playbackState == Player.STATE_ENDED) 0L else positionMs
+-        if (savedPosition == position) return
+-        savedPosition = position
+-        saveProgress(position)
+-    }
+-
+-    override fun onIsPlayingChanged(isPlaying: Boolean) {
+-        if (isPlaying) started = true
+-        record()
+-    }
++    override fun onEvents(player: Player, events: Player.Events) = update()
+ 
+-    override fun onEvents(player: Player, events: Player.Events) {
++    private fun update() {
+         view.keepScreenOn = player.isPlaying
+         if (player.playerError != null) return
+         val playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+@@ -130,41 +65,6 @@ internal class Mp4Player(
+         if (!dragging) updateProgress()
+     }
+ 
+-    override fun onPlaybackStateChanged(playbackState: Int) {
+-        if (playbackState != Player.STATE_ENDED) return
+-        screen.root.post {
+-            if (view.player === player && player.playbackState == Player.STATE_ENDED) {
+-                onFinished()
+-            }
+-        }
+-    }
+-
+-    override fun onPlayerError(error: PlaybackException) {
+-        val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+-        if (code == 403 && refreshSource != null) {
+-            screen.message("Odświeżam źródło filmu…")
+-            val resume = player.playWhenReady
+-            screen.root.post { if (view.player != null) refreshSource.invoke(resume) }
+-            return
+-        }
+-        val message = when {
+-            code == 403 || code == 401 -> "Serwer odmawia dostępu do filmu."
+-            code == 404 || code == 410 -> "Film jest niedostępny (HTTP $code)."
+-            code != null -> "Serwer zwrócił błąd HTTP $code."
+-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+-                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+-                "Nie udało się połączyć. Sprawdź internet i adres filmu."
+-            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+-                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+-                "Telefon nie obsługuje tego formatu filmu."
+-            video.source == Source.LOCAL -> "Nie mogę odczytać pliku. Wybierz inny MP4 z telefonu."
+-            source != null -> "Nie udało się odtworzyć strumienia YouTube."
+-            else -> "Nie można odtworzyć filmu. Sprawdź, czy link prowadzi bezpośrednio do MP4."
+-        }
+-        screen.message(message, true)
+-        screen.fullscreen.exit()
+-    }
+-
+     private fun updateProgress() {
+         val duration = player.duration
+         val pos = positionMs
+@@ -184,7 +84,6 @@ internal class Mp4Player(
+     }
+ 
+     fun release() {
+-        record()
+         screen.seek.removeCallbacks(ticker)
+         screen.seek.setOnSeekBarChangeListener(null)
+         screen.play.setOnClickListener(null)
+@@ -192,6 +91,5 @@ internal class Mp4Player(
+         player.removeListener(this)
+         view.player = null
+         screen.fullscreen.detach()
+-        player.release()
+     }
+ }
+diff --git a/android/app/src/main/java/pl/kadr/player/PlaybackService.kt b/android/app/src/main/java/pl/kadr/player/PlaybackService.kt
+new file mode 100644
+index 0000000..3356994
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/PlaybackService.kt
+@@ -0,0 +1,274 @@
++package pl.kadr.player
++
++import android.app.Service
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.os.IBinder
++import android.os.Binder
++import android.os.PowerManager
++import androidx.media3.common.AudioAttributes
++import androidx.media3.common.C
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.Player
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.HttpDataSource
++import androidx.media3.exoplayer.ExoPlayer
++import kotlinx.coroutines.*
++import kotlinx.coroutines.flow.MutableStateFlow
++
++internal data class PlaybackScreen(
++    val video: Video? = null,
++    val source: PlaybackSource? = null,
++    val loading: Boolean = false,
++    val error: String? = null,
++    val endedQueue: Boolean = false
++)
++
++@UnstableApi
++class PlaybackService : Service(), Player.Listener {
++    internal inner class Connection : Binder() {
++        val playback get() = this@PlaybackService
++    }
++
++    override fun onBind(intent: Intent): IBinder = Connection()
++
++    private val app get() = application as KadrApplication
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
++    internal val screen = MutableStateFlow(PlaybackScreen())
++    internal lateinit var player: ExoPlayer
++        private set
++    private lateinit var controls: MediaControls
++    private var extraction: Job? = null
++    private var observe: Job? = null
++    private var timeout: Job? = null
++    private var foreground = false
++    private var wanted = false
++    private var refresh = true
++    private var start = 0L
++    private var save: ((Long) -> Unit)? = null
++    private var lastPosition = -1L
++    private var played = false
++    private var version = 0L
++    internal val position get() = if (player.mediaItemCount == 0) start else player.currentPosition.coerceAtLeast(0)
++    internal val canSkip get() = app.inbox.data.playing && app.inbox.data.items.size > 1
++
++    override fun onCreate() {
++        super.onCreate()
++        player = ExoPlayer.Builder(this)
++            .setAudioAttributes(AudioAttributes.DEFAULT, true)
++            .setHandleAudioBecomingNoisy(true)
++            .setWakeMode(C.WAKE_MODE_NETWORK)
++            .build()
++        player.addListener(this)
++        controls = MediaControls(this)
++        scope.launch {
++            while (isActive) {
++                delay(30000)
++                if (player.isPlaying) record()
++            }
++        }
++    }
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        when (intent?.action) {
++            "play" -> play()
++            "pause" -> pause()
++            "next" -> skip()
++            "stop" -> clear()
++        }
++        if (!foreground) stopSelfResult(startId)
++        return START_NOT_STICKY
++    }
++
++    private fun promote(): Boolean {
++        if (foreground) return true
++        return try {
++            startService(Intent(this, PlaybackService::class.java))
++            startForeground(61, controls.notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
++            foreground = true
++            controls.activate()
++            true
++        } catch (_: IllegalStateException) {
++            stopSelf()
++            wanted = false
++            screen.value = screen.value.copy(error = "Otwórz Kadr i spróbuj ponownie.")
++            false
++        }
++    }
++
++    private fun demote() {
++        timeout?.cancel()
++        timeout = null
++        if (!foreground) return
++        foreground = false
++        controls.deactivate()
++        stopForeground(STOP_FOREGROUND_REMOVE)
++        stopSelf()
++    }
++
++    internal fun publish() {
++        if (!foreground) return
++        controls.update()
++        if (wanted) {
++            timeout?.cancel()
++            timeout = null
++        } else if (timeout == null) {
++            timeout = scope.launch {
++                delay(600000)
++                if (!wanted) demote()
++            }
++        }
++    }
++
++    internal fun play() {
++        val state = screen.value
++        if (state.video == null || state.error != null) return
++        wanted = true
++        if (!promote()) return
++        if (!state.loading) {
++            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
++            player.play()
++        }
++        publish()
++    }
++
++    internal fun pause() {
++        wanted = false
++        player.pause()
++        record()
++        publish()
++    }
++
++    internal fun skip() {
++        val queue = app.inbox.data
++        val current = screen.value.video ?: return
++        queue.advance(current) { next ->
++            app.inbox.save()
++            if (next == null) clear(true) else load(next, 0, true)
++        }
++    }
++
++    private fun resetPlayer() {
++        version++
++        observe?.cancel()
++        extraction?.cancel()
++        record()
++        played = false
++        save = null
++        lastPosition = -1L
++        player.pause()
++        player.stop()
++        player.clearMediaItems()
++        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
++            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE).build()
++    }
++
++    internal fun clear(ended: Boolean = false) {
++        resetPlayer()
++        app.inbox.data.stop()
++        screen.value = PlaybackScreen(endedQueue = ended)
++        wanted = false
++        start = 0
++        demote()
++    }
++
++    internal fun load(video: Video, from: Long, autoplay: Boolean, allowRefresh: Boolean = true) {
++        resetPlayer()
++        start = from
++        refresh = allowRefresh
++        wanted = autoplay
++        screen.value = PlaybackScreen(video, loading = true)
++        if (!autoplay) demote() else if (!promote()) return
++        publish()
++        observe = scope.launch { app.inbox.state.collect { publish() } }
++        extraction = scope.launch {
++            val power = getSystemService(PowerManager::class.java)
++            val wake = if (autoplay) power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Kadr:Next") else null
++            try {
++                wake?.acquire(90000L)
++                val source = if (video.source == Source.YOUTUBE) {
++                    save = app.history.recorder(video)
++                    runInterruptible(app.extractorDispatcher) { YouTubeResolver.resolve(video.value) }
++                } else null
++                ensureActive()
++                prepareSource(player, video, source, start)
++                player.playWhenReady = wanted
++                screen.value = PlaybackScreen(video, source)
++                publish()
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                ensureActive()
++                fail(YouTubeResolver.errorMessage(e))
++            } finally {
++                if (wake?.isHeld == true) wake.release()
++            }
++        }
++    }
++
++    private fun fail(message: String) {
++        wanted = false
++        player.pause()
++        screen.value = screen.value.copy(loading = false, error = message)
++        demote()
++    }
++
++    private fun record() {
++        if (!played) return
++        val value = if (player.playbackState == Player.STATE_ENDED) 0L else position
++        if (lastPosition != value) {
++            lastPosition = value
++            save?.invoke(value)
++        }
++    }
++
++    override fun onIsPlayingChanged(isPlaying: Boolean) {
++        if (isPlaying) played = true
++        record()
++    }
++
++    override fun onEvents(player: Player, events: Player.Events) {
++        if (!screen.value.loading && player.playerError == null &&
++            events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
++            wanted = player.playWhenReady && player.playbackState != Player.STATE_ENDED
++        }
++        publish()
++    }
++
++    override fun onPlaybackStateChanged(playbackState: Int) {
++        if (playbackState != Player.STATE_ENDED) return
++        val expected = version
++        scope.launch {
++            if (expected != version || player.playbackState != Player.STATE_ENDED) return@launch
++            if (app.inbox.data.playing) skip() else {
++                wanted = false
++                demote()
++            }
++        }
++    }
++
++    override fun onPlayerError(error: PlaybackException) {
++        val video = screen.value.video ?: return
++        val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
++        val resume = wanted
++        val expected = version
++        scope.launch {
++            if (expected != version) return@launch
++            if (refresh && code == 403 && video.source == Source.YOUTUBE) {
++                load(video, position, resume, false)
++            } else fail(playbackError(video, error, code))
++        }
++    }
++
++    internal fun isRequested() = wanted
++
++    override fun onDestroy() {
++        record()
++        app.inbox.data.stop()
++        scope.cancel()
++        controls.release()
++        player.removeListener(this)
++        player.release()
++        super.onDestroy()
++    }
++}
+diff --git a/android/app/src/main/java/pl/kadr/player/PlaybackSourceSetup.kt b/android/app/src/main/java/pl/kadr/player/PlaybackSourceSetup.kt
+new file mode 100644
+index 0000000..56a9471
+--- /dev/null
++++ b/android/app/src/main/java/pl/kadr/player/PlaybackSourceSetup.kt
+@@ -0,0 +1,58 @@
++package pl.kadr.player
++
++import android.net.Uri
++import androidx.media3.common.MediaItem
++import androidx.media3.common.MimeTypes
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DefaultHttpDataSource
++import androidx.media3.exoplayer.source.MergingMediaSource
++import androidx.media3.exoplayer.source.ProgressiveMediaSource
++import androidx.media3.exoplayer.ExoPlayer
++
++@UnstableApi
++internal fun prepareSource(player: ExoPlayer, video: Video, source: PlaybackSource?, startMs: Long) {
++    when {
++        source == null -> {
++            val item = MediaItem.Builder()
++                .setUri(Uri.parse(video.value))
++                .setMimeType(MimeTypes.VIDEO_MP4)
++                .build()
++            player.setMediaItem(item, startMs)
++        }
++        source.audioUrl != null -> {
++            val factory = ProgressiveMediaSource.Factory(DefaultHttpDataSource.Factory())
++            val image = factory.createMediaSource(MediaItem.fromUri(source.url))
++            val audio = factory.createMediaSource(MediaItem.fromUri(source.audioUrl))
++            player.setMediaSource(MergingMediaSource(true, true, image, audio), startMs)
++        }
++        else -> {
++            val media = MediaItem.Builder().setUri(source.url)
++            source.manifestType?.let {
++                media.setMimeType(it)
++                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
++                    .setMaxVideoSize(Int.MAX_VALUE, StreamSelector.TARGET_HEIGHT)
++                    .build()
++            }
++            player.setMediaItem(media.build(), startMs)
++        }
++    }
++    player.prepare()
++}
++
++internal fun playbackError(video: Video, error: PlaybackException, code: Int?): String {
++    return when {
++        code == 403 || code == 401 -> "Serwer odmawia dostępu do filmu."
++        code == 404 || code == 410 -> "Film jest niedostępny (HTTP $code)."
++        code != null -> "Serwer zwrócił błąd HTTP $code."
++        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
++            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
++            "Nie udało się połączyć. Sprawdź internet i adres filmu."
++        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
++            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
++            "Telefon nie obsługuje tego formatu filmu."
++        video.source == Source.LOCAL -> "Nie mogę odczytać pliku. Wybierz inny MP4 z telefonu."
++        video.source == Source.YOUTUBE -> "Nie udało się odtworzyć strumienia YouTube."
++        else -> "Nie można odtworzyć filmu. Sprawdź, czy link prowadzi bezpośrednio do MP4."
++    }
++}
+diff --git a/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt b/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt
+index 8580873..342a0f8 100644
+--- a/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt
++++ b/android/app/src/main/java/pl/kadr/player/PlayerActivity.kt
+@@ -3,12 +3,12 @@ package pl.kadr.player
+ import android.app.Activity
+ import android.content.ActivityNotFoundException
+ import android.content.Intent
+-import android.net.ConnectivityManager
+-import android.net.NetworkCapabilities
++import android.content.ComponentName
++import android.content.ServiceConnection
++import android.os.IBinder
+ import android.net.Uri
+ import android.os.Bundle
+ import android.provider.OpenableColumns
+-import android.view.View
+ import android.widget.Toast
+ import androidx.media3.common.util.UnstableApi
+ import kotlinx.coroutines.CancellationException
+@@ -20,7 +20,6 @@ import kotlinx.coroutines.cancel
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+-import kotlinx.coroutines.runInterruptible
+ import org.json.JSONException
+ import java.io.IOException
+ import android.app.AlertDialog
+@@ -35,7 +34,31 @@ class PlayerActivity : Activity() {
+     private val app get() = application as KadrApplication
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+     private var lookup: Job? = null
+-    private var extraction: Job? = null
++    private var playback: PlaybackService? = null
++    private var watching: Job? = null
++    private var pendingPlay = false
++    private var restoreQueue = false
++    private var bound = false
++    private val connection = object : ServiceConnection {
++        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
++            val service = (binder as PlaybackService.Connection).playback
++            playback = service
++            if (service.screen.value.video == null || pendingPlay) {
++                selected?.let {
++                    if (restoreQueue) queue.restore(it)
++                    service.load(it, positionMs, pendingPlay)
++                }
++            }
++            restoreQueue = false
++            pendingPlay = false
++            watchPlayback()
++        }
++
++        override fun onServiceDisconnected(name: ComponentName) {
++            detach()
++            playback = null
++        }
++    }
+     private var observeUpdates: Job? = null
+     private var pendingLink: String? = null
+     private var positionMs = 0L
+@@ -49,7 +72,7 @@ class PlayerActivity : Activity() {
+         screen = PlayerScreen(this)
+         setContentView(screen.fullscreen.root)
+         catalog = readCatalog()
+-        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
++        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued) { playback?.publish() }
+ 
+         linkForm = LinkForm(screen, ::submit, ::configure)
+         screen.refresh.setOnClickListener { app.history.refresh() }
+@@ -71,8 +94,9 @@ class PlayerActivity : Activity() {
+         }
+         screen.pick.setOnClickListener { chooseFile() }
+         screen.retry.setOnClickListener {
+-            positionMs = mp4?.positionMs ?: positionMs
+-            render()
++            playback?.let { service ->
++                service.screen.value.video?.let { service.load(it, service.position, false) }
++            }
+         }
+         if (savedInstanceState != null) {
+             pendingLink = savedInstanceState.getString("pending")
+@@ -90,20 +114,24 @@ class PlayerActivity : Activity() {
+                 else -> null
+             }
+             positionMs = savedInstanceState.getLong("position").coerceAtLeast(0L)
+-            if (savedInstanceState.getBoolean("queuePlaying")) queue.restore(selected)
++            restoreQueue = savedInstanceState.getBoolean("queuePlaying")
++        }
++        bound = bindService(Intent(this, PlaybackService::class.java), connection, BIND_AUTO_CREATE)
++        if (!bound) {
++            screen.message("Nie udało się połączyć z odtwarzaczem.", true)
+         }
+     }
+ 
+     private fun configure(settings: ServerSettings) {
+         cancelLookup()
+-        if (selected?.source == Source.YOUTUBE || queue.playing) {
+-            releasePlayers()
++        if (selected != null || queue.playing) {
++            playback?.clear()
+             selected = null
+             positionMs = 0L
+             screen.reset()
+         }
+         app.configure(settings)
+-        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued)
++        queue = LocalQueue(screen, app.inbox, ::retryShares, ::playQueued) { playback?.publish() }
+         bindUpdates()
+         Toast.makeText(this, "Zapisano ustawienia serwera.", Toast.LENGTH_SHORT).show()
+     }
+@@ -203,78 +231,62 @@ class PlayerActivity : Activity() {
+ 
+     private fun playQueued(video: Video?) {
+         if (!pendingQueue && pendingLink != null) cancelLookup()
+-        selected = video
+-        positionMs = 0L
+         if (video == null) {
+-            releasePlayers()
+-            screen.reset()
+-            screen.message("Koniec kolejki.")
++            playback?.clear(true)
+             return
+         }
+-        if (active) render(resumePlayback = true)
+-        screen.root.post { screen.root.smoothScrollTo(0, 0) }
++        show(video, 0, true)
+     }
+ 
+     private fun select(video: Video, startMs: Long = 0L) {
+         queue.stop()
+         cancelLookup()
++        show(video, startMs, false)
++    }
++
++    private fun show(video: Video, startMs: Long, autoplay: Boolean) {
+         selected = video
+         positionMs = startMs
+-        if (active) render()
++        pendingPlay = playback == null && autoplay
++        playback?.load(video, startMs, autoplay)
+         screen.root.post { screen.root.smoothScrollTo(0, 0) }
+     }
+ 
+-    private fun render(canRefresh: Boolean = true, resumePlayback: Boolean = false) {
+-        val video = selected ?: return
+-        releasePlayers()
+-        screen.begin(video)
+-        if (video.source != Source.LOCAL && !hasInternet()) {
+-            screen.frame.visibility = View.GONE
+-            screen.controls.visibility = View.GONE
+-            screen.message("Brak internetu. Połącz się z siecią lub wybierz plik z telefonu.", true)
+-            return
+-        }
+-        when (video.source) {
+-            Source.MP4, Source.LOCAL -> mp4 = Mp4Player(
+-                screen, video, positionMs,
+-                resumePlayback = resumePlayback,
+-                onFinished = { queue.finished(video) }
+-            )
+-            Source.YOUTUBE -> {
+-                screen.message("Pobieram strumienie…")
+-                extraction = scope.launch {
+-                    try {
+-                        val source = runInterruptible(app.extractorDispatcher) {
+-                            YouTubeResolver.resolve(video.value)
++    private fun detach() {
++        watching?.cancel()
++        mp4?.release()
++        mp4 = null
++    }
++
++    private fun watchPlayback() {
++        val service = playback ?: return
++        if (!active) return
++        detach()
++        watching = scope.launch {
++            service.screen.collect { state ->
++                mp4?.release()
++                mp4 = null
++                selected = state.video
++                queue.draw()
++                if (state.video == null) {
++                    screen.reset()
++                    if (state.endedQueue) screen.message("Koniec kolejki.")
++                } else {
++                    screen.begin(state.video)
++                    state.source?.let { screen.showQuality(it) }
++                    when {
++                        state.error != null -> {
++                            screen.fullscreen.exit()
++                            screen.message(state.error, true)
+                         }
+-                        screen.showQuality(source)
+-                        val history = app.history
+-                        mp4 = Mp4Player(
+-                            screen, video, positionMs, source, resumePlayback,
+-                            saveProgress = history.recorder(video),
+-                            onFinished = { queue.finished(video) },
+-                            refreshSource = if (canRefresh) ({ resume ->
+-                                positionMs = mp4?.positionMs ?: positionMs
+-                                render(canRefresh = false, resumePlayback = resume)
+-                            }) else null
+-                        )
+-                    } catch (error: CancellationException) {
+-                        throw error
+-                    } catch (error: Exception) {
+-                        screen.message(YouTubeResolver.errorMessage(error), true)
++                        state.loading -> screen.message("Ładowanie filmu…")
++                        else -> mp4 = Mp4Player(screen, service)
+                     }
+                 }
+             }
+         }
+     }
+ 
+-    private fun hasInternet(): Boolean {
+-        val service = getSystemService(ConnectivityManager::class.java) ?: return false
+-        val network = service.activeNetwork ?: return false
+-        return service.getNetworkCapabilities(network)
+-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+-    }
+-
+     private fun chooseFile() {
+         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+             addCategory(Intent.CATEGORY_OPENABLE)
+@@ -316,7 +328,7 @@ class PlayerActivity : Activity() {
+         super.onResume()
+         active = true
+         bindUpdates()
+-        render()
++        watchPlayback()
+         pendingLink?.let { submit(it, pendingQueue) }
+     }
+ 
+@@ -324,29 +336,30 @@ class PlayerActivity : Activity() {
+         active = false
+         lookup?.cancel()
+         observeUpdates?.cancel()
+-        positionMs = mp4?.positionMs ?: positionMs
+-        releasePlayers()
++        positionMs = playback?.position ?: positionMs
+         super.onPause()
+     }
+ 
+-    private fun releasePlayers() {
+-        extraction?.cancel()
+-        mp4?.release()
+-        mp4 = null
++    override fun onStop() {
++        detach()
++        super.onStop()
+     }
+ 
+     override fun onDestroy() {
++        detach()
++        if (bound) unbindService(connection)
++        playback = null
+         scope.cancel()
+         super.onDestroy()
+     }
+ 
+     override fun onSaveInstanceState(outState: Bundle) {
+         super.onSaveInstanceState(outState)
+-        outState.putLong("position", mp4?.positionMs ?: positionMs)
++        outState.putLong("position", playback?.position ?: positionMs)
+         outState.putString("pending", pendingLink)
+         outState.putBoolean("pendingQueue", pendingQueue)
+         outState.putBoolean("queuePlaying", queue.playing)
+-        selected?.let { video ->
++        (playback?.screen?.value?.video ?: selected)?.let { video ->
+             outState.putString("source", video.source.name)
+             outState.putString("value", video.value)
+             outState.putString("title", video.title)
+diff --git a/android/app/src/test/java/pl/kadr/player/QueueItemsTest.kt b/android/app/src/test/java/pl/kadr/player/QueueItemsTest.kt
+index 7d67b81..619691c 100644
+--- a/android/app/src/test/java/pl/kadr/player/QueueItemsTest.kt
++++ b/android/app/src/test/java/pl/kadr/player/QueueItemsTest.kt
+@@ -73,4 +73,26 @@ class QueueItemsTest {
+         q.add(partial)
+         assertEquals(partial,QueueItems(q.encode()).start())
+     }
++
++    @Test fun delayedEndEventCannotSkipAnotherFilm() {
++        val q = QueueItems("")
++        q.add(a)
++        q.add(b)
++        q.start()
++        val changes = mutableListOf<Video?>()
++        q.advance(a) { changes.add(it) }
++        q.advance(a) { changes.add(it) }
++        assertEquals(listOf(b), changes)
++        assertEquals(listOf(b), QueueItems(q.encode()).items)
++        q.advance(b) { changes.add(it) }
++        assertEquals(listOf(b, null), changes)
++        assertFalse(q.playing)
++    }
++
++    @Test fun endOfStandaloneFilmDoesNotConsumeWaitingQueue() {
++        val q = QueueItems("")
++        q.add(a)
++        q.advance(a) { fail("Kolejka nie jest uruchomiona") }
++        assertEquals(listOf(a), q.items)
++    }
+ }

@@ -73,4 +73,26 @@ class QueueItemsTest {
         q.add(partial)
         assertEquals(partial,QueueItems(q.encode()).start())
     }
+
+    @Test fun delayedEndEventCannotSkipAnotherFilm() {
+        val q = QueueItems("")
+        q.add(a)
+        q.add(b)
+        q.start()
+        val changes = mutableListOf<Video?>()
+        q.advance(a) { changes.add(it) }
+        q.advance(a) { changes.add(it) }
+        assertEquals(listOf(b), changes)
+        assertEquals(listOf(b), QueueItems(q.encode()).items)
+        q.advance(b) { changes.add(it) }
+        assertEquals(listOf(b, null), changes)
+        assertFalse(q.playing)
+    }
+
+    @Test fun endOfStandaloneFilmDoesNotConsumeWaitingQueue() {
+        val q = QueueItems("")
+        q.add(a)
+        q.advance(a) { fail("Kolejka nie jest uruchomiona") }
+        assertEquals(listOf(a), q.items)
+    }
 }

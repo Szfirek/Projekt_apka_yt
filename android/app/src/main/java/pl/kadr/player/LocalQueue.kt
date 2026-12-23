@@ -41,6 +41,10 @@ internal class QueueItems(saved: String) {
         if (index in rows.indices && !(playing && index == 0)) rows.removeAt(index)
     }
 
+    fun advance(current: Video, onNext: (Video?) -> Unit) {
+        if (playing && rows.firstOrNull()?.value == current.value) onNext(next())
+    }
+
     fun next(): Video? {
         if (!playing) return null
         rows.removeAt(0)
@@ -74,14 +78,14 @@ internal class LocalQueue(
     private val screen: PlayerScreen,
     private val inbox: ShareInbox,
     private val retryShares: () -> Unit,
-    private val play: (Video?) -> Unit
+    private val play: (Video?) -> Unit,
+    private val onChange: () -> Unit
 ) {
     private val context = screen.root.context
     private val data = inbox.data
     val playing get() = data.playing
 
     init {
-        data.stop()
         draw()
     }
 
@@ -104,14 +108,15 @@ internal class LocalQueue(
     }
 
     fun finished(video: Video) {
-        if (!playing || data.items.firstOrNull()?.value != video.value) return
-        val next = data.next()
-        save()
-        play(next)
+        data.advance(video) { next ->
+            save()
+            play(next)
+        }
     }
 
     private fun save() {
         inbox.save()
+        onChange()
         draw()
     }
 
