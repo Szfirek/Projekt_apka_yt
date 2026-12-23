@@ -81,6 +81,7 @@ internal class PlayerScreen(private val context: Context) {
         addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     }
     val refresh = button("Odśwież historię")
+    val clearHistory = button("Wyczyść historię")
     val retry = button("Spróbuj ponownie")
     val pick = button("Wybierz MP4 z telefonu", primary = true)
     val linkBox = column()
@@ -135,6 +136,7 @@ internal class PlayerScreen(private val context: Context) {
         body.line(historyMessage, 6)
         body.line(recent)
         body.line(refresh, 8)
+        body.line(clearHistory, 8)
         body.line(label("TWOJE PLIKI", 12, muted, true), 26)
         body.line(pick, 10)
     }

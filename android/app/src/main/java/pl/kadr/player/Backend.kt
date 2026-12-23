@@ -11,6 +11,7 @@ import retrofit2.http.Headers
 import retrofit2.http.POST
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import retrofit2.http.DELETE
 
 internal interface KadrApi {
     @Headers("Content-Type: application/json")
@@ -19,6 +20,9 @@ internal interface KadrApi {
 
     @GET("history")
     suspend fun history(): Response<String>
+
+    @DELETE("history")
+    suspend fun clearHistory(): Response<String>
 
     @Headers("Content-Type: application/json")
     @POST("history")
@@ -53,7 +57,15 @@ internal class Backend(private val settings: ServerSettings) {
         return catalog.videos.singleOrNull()
             ?: throw IOException("Serwer nie zwrócił jednego filmu.")
     }
+    suspend fun clearHistory() {
+        val result = WatchEntry.decode(
+            api.clearHistory().checked()
+        )
 
+        if (result.isNotEmpty()) {
+            throw ApiError("Serwer nie wyczyścił historii.")
+        }
+    }
     suspend fun history(pending: List<WatchEntry>): List<WatchEntry> {
         val response = if (pending.isEmpty()) api.history()
             else api.saveHistory(WatchEntry.encode(pending))

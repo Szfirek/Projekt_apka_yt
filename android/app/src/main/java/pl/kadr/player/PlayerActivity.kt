@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import org.json.JSONException
 import java.io.IOException
+import android.app.AlertDialog
 
 @UnstableApi
 class PlayerActivity : Activity() {
@@ -48,6 +49,22 @@ class PlayerActivity : Activity() {
 
         linkForm = LinkForm(screen, ::submit, ::configure)
         screen.refresh.setOnClickListener { app.history.refresh() }
+        screen.clearHistory.setOnClickListener {
+            val history = app.history
+
+            AlertDialog.Builder(this)
+                .setTitle("Wyczyścić historię?")
+                .setMessage(
+                    "Usuniesz wszystkie wpisy i zapisane pozycje z telefonu. " +
+                            "Jeśli synchronizujesz historię, znikną też z serwera. " +
+                            "Tej operacji nie można cofnąć."
+                )
+                .setNegativeButton("Anuluj", null)
+                .setPositiveButton("Usuń") { _, _ ->
+                    history.clear()
+                }
+                .show()
+        }
         screen.pick.setOnClickListener { chooseFile() }
         screen.retry.setOnClickListener {
             positionMs = mp4?.positionMs ?: positionMs
@@ -95,8 +112,18 @@ class PlayerActivity : Activity() {
                 }
             }
             history.state.collect { state ->
+                screen.clearHistory.isEnabled = !state.clearing
+                screen.refresh.isEnabled = !state.clearing
+
                 screen.showHistory(state) { entry ->
-                    select(Video(entry.title, Source.YOUTUBE, entry.videoId), entry.positionMs)
+                    select(
+                        Video(
+                            entry.title,
+                            Source.YOUTUBE,
+                            entry.videoId
+                        ),
+                        entry.positionMs
+                    )
                 }
             }
         }
@@ -178,7 +205,7 @@ class PlayerActivity : Activity() {
                         val history = app.history
                         mp4 = Mp4Player(
                             screen, video, positionMs, source, resumePlayback,
-                            saveProgress = { history.record(video, it) },
+                            saveProgress = history.recorder(video),
                             refreshSource = if (canRefresh) ({ resume ->
                                 positionMs = mp4?.positionMs ?: positionMs
                                 render(canRefresh = false, resumePlayback = resume)
